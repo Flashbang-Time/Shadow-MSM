@@ -38,7 +38,7 @@ Shadow-MSM takes a deliberately conservative approach:
 - log every command, address, result, and observed reset;
 - establish observable hardware checkpoints before attempting a kernel handoff.
 
-## Verified target (P673A1/Hynix unit)
+## Verified target (P673A1, v2?/Hynix unit)
 
 | Component | Identification | 
 |---|---|
@@ -53,7 +53,7 @@ Shadow-MSM takes a deliberately conservative approach:
 | PMIC family | Qualcomm PM6658 |
 | Stock runtime | Qualcomm AMSS over OKL4/Quartz |
 
-## Second verified target (P673A1/Hynix unit)
+## Second verified target (P673A1, v1?/Hynix unit)
 
 | Component | Identification | 
 |---|---|
