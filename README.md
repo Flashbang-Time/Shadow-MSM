@@ -83,7 +83,7 @@ The new downloader workflow is a bit more complex, ~~this might be to a differen
 but it may be very possible.~~ ~~The second target is an older revision, this may explain the extra hoops for download mode. It uses an older 
 compatible PMIC but is incompatible with the first target's Linux image due to differences as observed in [this log](/outputs/FIRST_2NDTARGET_BOOT.md).~~
 
-~~ Putting an SD Card into the unit fixes the issue, I am not sure why yet. ~~
+~~Putting an SD Card into the unit fixes the issue, I am not sure why yet.~~
 The controller starts timing out with SDHC cards.
 
 ```mermaid
