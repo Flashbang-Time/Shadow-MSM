@@ -385,10 +385,15 @@ python3 "${repo_root}/kernel/verify_probe.py" \
 	echo "NAND access: not configured"
 } >> "${artifacts}/ARTIFACTS.txt"
 
-find "${artifacts}" \
-	-maxdepth 1 \
-	-type f \
-	! -name SHA256SUMS \
-	-print0 |
+# Keep the artifact manifest portable: runner-absolute paths cannot be used
+# by the Windows kit verifier or after downloading/extracting the archive.
+(
+	cd "${artifacts}"
+	find . \
+		-maxdepth 1 \
+		-type f \
+		! -name SHA256SUMS \
+		-print0 |
 	sort -z |
-	xargs -0 sha256sum > "${artifacts}/SHA256SUMS"
+	xargs -0 sha256sum > SHA256SUMS
+)
