@@ -19,6 +19,7 @@
 #include <linux/kernel.h>
 #include <linux/mmc/host.h>
 #include <linux/mmc/mmc.h>
+#include <linux/moduleparam.h>
 #include <linux/scatterlist.h>
 #include <linux/shadow_msm_trace.h>
 #include <linux/string.h>
@@ -113,11 +114,17 @@
 #define SHADOW_CMD_TIMEOUT_MS	2000U
 #define SHADOW_DATA_TIMEOUT_MS	5000U
 
+/* Capture setup commands only, with a bounded default console footprint. */
+static unsigned int shadow_sdcc_diag_limit = 32;
+module_param_named(diag_limit, shadow_sdcc_diag_limit, uint, 0644);
+MODULE_PARM_DESC(diag_limit, "Maximum setup-command register snapshots (0 disables)");
+
 struct shadow_sdcc_host {
 	struct mmc_host *mmc;
 	void __iomem *base;
 	void __iomem *clock;
 	u32 actual_clock;
+	u32 diag_count;
 	u32 bounce[SHADOW_MAX_TRANSFER / sizeof(u32)];
 };
 
@@ -226,10 +233,22 @@ static int shadow_sdcc_command(struct shadow_sdcc_host *host,
 	u32 command = cmd->opcode & 0x3fU;
 	u32 terminal;
 	u32 status;
+	u32 diag_id = 0;
+	u32 before = 0, cleared = 0, launched = 0, acknowledged = 0;
+	u32 command_read = 0, argument_read = 0, response_command = 0;
+	u32 response[4] = { 0 };
+	bool diagnose = shadow_sdcc_trace_opcode(cmd->opcode) &&
+		       host->diag_count < READ_ONCE(shadow_sdcc_diag_limit);
 	int error;
 
+	if (diagnose) {
+		diag_id = ++host->diag_count;
+		before = readl(host->base + MCI_STATUS);
+	}
 	writel_relaxed(0, host->base + MCI_COMMAND);
 	writel_relaxed(MCI_CLEAR_ALL, host->base + MCI_CLEAR);
+	if (diagnose)
+		cleared = readl(host->base + MCI_STATUS);
 
 	terminal = MCI_STAT_CMD_SENT;
 	if (cmd->flags & MMC_RSP_PRESENT) {
@@ -244,8 +263,14 @@ static int shadow_sdcc_command(struct shadow_sdcc_host *host,
 
 	writel_relaxed(cmd->arg, host->base + MCI_ARGUMENT);
 	wmb();
+	if (diagnose)
+		argument_read = readl(host->base + MCI_ARGUMENT);
 	writel_relaxed(command, host->base + MCI_COMMAND);
 	wmb();
+	if (diagnose) {
+		command_read = readl(host->base + MCI_COMMAND);
+		launched = readl(host->base + MCI_STATUS);
+	}
 
 	error = shadow_sdcc_wait_status(host, terminal, MCI_CMD_ERRORS,
 					SHADOW_CMD_TIMEOUT_MS, &status);
@@ -259,11 +284,23 @@ static int shadow_sdcc_command(struct shadow_sdcc_host *host,
 			error = 0;
 	}
 
+	/*
+	 * Snapshot before acknowledging terminal flags. On failed or no-response
+	 * commands these registers may be stale; diagnostics do not imply validity.
+	 */
+	if (diagnose || (!error && (cmd->flags & MMC_RSP_PRESENT))) {
+		if (diagnose)
+			response_command = readl(host->base + MCI_RESPCMD);
+		response[0] = readl_relaxed(host->base + MCI_RESPONSE0);
+		response[1] = readl_relaxed(host->base + MCI_RESPONSE1);
+		response[2] = readl_relaxed(host->base + MCI_RESPONSE2);
+		response[3] = readl_relaxed(host->base + MCI_RESPONSE3);
+	}
 	if (!error && (cmd->flags & MMC_RSP_PRESENT)) {
-		cmd->resp[0] = readl_relaxed(host->base + MCI_RESPONSE0);
-		cmd->resp[1] = readl_relaxed(host->base + MCI_RESPONSE1);
-		cmd->resp[2] = readl_relaxed(host->base + MCI_RESPONSE2);
-		cmd->resp[3] = readl_relaxed(host->base + MCI_RESPONSE3);
+		cmd->resp[0] = response[0];
+		cmd->resp[1] = response[1];
+		cmd->resp[2] = response[2];
+		cmd->resp[3] = response[3];
 	}
 
 	/* Preserve any data-path completion which arrived with the response. */
@@ -272,6 +309,21 @@ static int shadow_sdcc_command(struct shadow_sdcc_host *host,
 				 MCI_STAT_CMD_RESP_END |
 				 MCI_STAT_CMD_SENT),
 		       host->base + MCI_CLEAR);
+	if (diagnose) {
+		acknowledged = readl(host->base + MCI_STATUS);
+		/* No console output until the response snapshot and flag ack finish. */
+		pr_info("shadow-sdcc: diag#%u CMD%u pre=%08x cleared=%08x launched=%08x done=%08x ack=%08x\n",
+			diag_id, cmd->opcode, before, cleared, launched, status,
+			acknowledged);
+		pr_info("shadow-sdcc: diag#%u CMD%u cmd_wr/rd=%08x/%08x arg_wr/rd=%08x/%08x flags=%08x want=%08x err=%d\n",
+			diag_id, cmd->opcode, command, command_read, cmd->arg,
+			argument_read, cmd->flags, terminal, error);
+		pr_info("shadow-sdcc: diag#%u CMD%u respcmd=%08x resp=%08x/%08x/%08x/%08x clock=%08x power=%08x hz_calc=%u\n",
+			diag_id, cmd->opcode, response_command, response[0],
+			response[1], response[2], response[3],
+			readl(host->base + MCI_CLOCK),
+			readl(host->base + MCI_POWER), host->actual_clock);
+	}
 	cmd->error = error;
 	if (error)
 		pr_err("shadow-sdcc: CMD%u arg=%08x failed %d status=%08x\n",
@@ -565,6 +617,12 @@ static int __init shadow_sdcc_init(void)
 	}
 
 	shadow_sdcc_prepare_hardware(host);
+	if (READ_ONCE(shadow_sdcc_diag_limit))
+		pr_info("shadow-sdcc: diag-v1 limit=%u source_assumed_hz=%u hz_calc_is_measurement=0 md=%08x ns=%08x gates=%08x\n",
+			READ_ONCE(shadow_sdcc_diag_limit), SHADOW_SDCC_MCLK,
+			readl(host->clock + SHADOW_SDCC0_MD),
+			readl(host->clock + SHADOW_SDCC0_NS),
+			readl(host->clock + SHADOW_CLK_GATES));
 	mmc->ops = &shadow_sdcc_ops;
 	/* Initialize at the SD-mandated ceiling, then run well below 25 MHz. */
 	mmc->f_min = SHADOW_SDCC_IDENT_CLOCK;
