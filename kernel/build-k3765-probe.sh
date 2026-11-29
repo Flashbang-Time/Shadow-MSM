@@ -24,6 +24,13 @@ mkdir -p \
 	"${artifacts}" \
 	"${bl1_build}"
 python_cmd="${SHADOW_MSM_PYTHON:-python3}"
+desktop_mode="${SHADOW_MSM_DESKTOP:-0}"
+desktop_init_flags=()
+desktop_configs=()
+if [[ "${desktop_mode}" == 1 ]]; then
+    desktop_init_flags=(-DSHADOW_DESKTOP_IMAGE=1)
+    desktop_configs=("${repo_root}/kernel/k3765_desktop.config")
+fi
 
 config_file="${repo_root}/kernel/k3765_probe.config"
 dts_file="${repo_root}/kernel/dts/k3765-z-probe.dts"
@@ -91,6 +98,20 @@ if ! grep -q 'tty-shadow-msm.o' "${kernel_tree}/drivers/tty/Makefile"; then
 		>> "${kernel_tree}/drivers/tty/Makefile"
 fi
 
+# Desktop owns SDCC0 through a small command transport, without MMC rescans.
+if [[ "${desktop_mode}" == 1 ]]; then
+    sed -i '/sdcc-shadow-msm\.o/d' "${kernel_tree}/drivers/clocksource/Makefile"
+    install -m 0644 "${repo_root}/kernel/drivers/link-shadow-msm.c" "${kernel_tree}/drivers/clocksource/link-shadow-msm.c"
+    install -m 0644 "${repo_root}/desktop/shadow_link_uapi.h" "${kernel_tree}/drivers/clocksource/shadow_link_uapi.h"
+    if ! grep -q 'link-shadow-msm.o' "${kernel_tree}/drivers/clocksource/Makefile"; then
+        printf '\nobj-$(CONFIG_SHADOW_MSM_EARLY_TRACE) += link-shadow-msm.o\n' >> "${kernel_tree}/drivers/clocksource/Makefile"
+    fi
+    "${python_cmd}" "${repo_root}/desktop/build_linux.py" --out "${output_root}/shadow-desktop"
+    if command -v qemu-arm >/dev/null; then
+        qemu-arm "${output_root}/shadow-desktop" --selftest | tee "${artifacts}/desktop-selftest.txt"
+    fi
+else
+    sed -i '/link-shadow-msm\.o/d' "${kernel_tree}/drivers/clocksource/Makefile"
 # Stage the polling SDCC host used during removable-card bring-up.
 install -m 0644 \
 	"${shadow_sdcc_probe}" \
@@ -99,6 +120,8 @@ if ! grep -q 'sdcc-shadow-msm.o' \
 	"${kernel_tree}/drivers/clocksource/Makefile"; then
 	printf '\nobj-$(CONFIG_SHADOW_MSM_EARLY_TRACE) += sdcc-shadow-msm.o\n' \
 		>> "${kernel_tree}/drivers/clocksource/Makefile"
+fi
+
 fi
 
 # Build a pinned static ARMv5 BusyBox.  It runs entirely from the built-in
@@ -174,6 +197,7 @@ arm-linux-gnueabi-gcc \
 	-march=armv5te \
 	-marm \
 	-Os \
+	"${desktop_init_flags[@]}" \
 	-ffreestanding \
 	-ffunction-sections \
 	-fdata-sections \
@@ -249,6 +273,9 @@ printf '%s\n' \
 	"file /usr/share/doc/neofetch/LICENSE.md ${shadow_neofetch_license} 0644 0 0" \
 	"file /etc/os-release ${os_release_file} 0644 0 0" \
 	> "${initramfs_list}"
+if [[ "${desktop_mode}" == 1 ]]; then
+    printf 'file /usr/bin/shadow-desktop %s 0755 0 0\n' "${output_root}/shadow-desktop" >> "${initramfs_list}"
+fi
 
 printf '%s\n' \
 	'slink /bin/neofetch ../usr/bin/neofetch 0777 0 0' \
@@ -278,7 +305,8 @@ make -C "${kernel_tree}" \
 	-O "${kernel_out}" \
 	"${kernel_out}/.config" \
 	"${config_file}" \
-	"${initramfs_config}"
+	"${initramfs_config}" \
+	"${desktop_configs[@]}"
 
 make -C "${kernel_tree}" \
 	O="${kernel_out}" \
@@ -298,8 +326,12 @@ grep -q '^CONFIG_SYSFS=y$' "${kernel_out}/.config"
 grep -q '^CONFIG_TMPFS=y$' "${kernel_out}/.config"
 grep -q '^CONFIG_TTY=y$' "${kernel_out}/.config"
 grep -q '^CONFIG_BLOCK=y$' "${kernel_out}/.config"
-grep -q '^CONFIG_MMC=y$' "${kernel_out}/.config"
-grep -q '^CONFIG_MMC_BLOCK=y$' "${kernel_out}/.config"
+if [[ "${desktop_mode}" == 1 ]]; then
+    if grep -q '^CONFIG_MMC=y$' "${kernel_out}/.config"; then echo "Desktop must exclude MMC" >&2; exit 1; fi
+else
+    grep -q '^CONFIG_MMC=y$' "${kernel_out}/.config"
+fi
+if [[ "${desktop_mode}" != 1 ]]; then grep -q '^CONFIG_MMC_BLOCK=y$' "${kernel_out}/.config"; fi
 grep -q '^CONFIG_EXFAT_FS=y$' "${kernel_out}/.config"
 grep -q '^CONFIG_VFAT_FS=y$' "${kernel_out}/.config"
 if grep -q '^CONFIG_CMA=y$' "${kernel_out}/.config"; then
@@ -328,6 +360,7 @@ cp "${kernel_out}/.config" "${artifacts}/kernel.config"
 cp "${kernel_out}/vmlinux" "${artifacts}/vmlinux-k3765-probe"
 cp "${kernel_out}/System.map" "${artifacts}/System.map-k3765-probe"
 cp "${shadow_init_binary}" "${artifacts}/shadow-init"
+if [[ "${desktop_mode}" == 1 ]]; then cp "${output_root}/shadow-desktop" "${artifacts}/shadow-desktop"; fi
 cp "${busybox_binary}" "${artifacts}/busybox-armv5-static"
 cp "${busybox_out}/.config" "${artifacts}/busybox.config"
 cp "${bash_binary}" "${artifacts}/bash-static-armel"
@@ -381,19 +414,15 @@ python3 "${repo_root}/kernel/verify_probe.py" \
 	echo "Neofetch upstream commit: ccd5d9f52609bbdcd5d8fa78c4fdb0f12954125f"
 	echo "Neofetch SHA256: ${shadow_neofetch_sha256}"
 	echo "Mounted filesystems: proc, sysfs, tmpfs (all volatile/pseudo)"
-	echo "Removable storage: polling PL180 SDCC0 host, one block per request"
+    if [[ "${desktop_mode}" == 1 ]]; then
+        echo "Desktop: Hello World and integer Pi; exclusive /dev/shadow-link; no MMC probing"
+    else
+        echo "Removable storage: polling PL180 SDCC0 host, one block per request"
+    fi
 	echo "NAND access: not configured"
 } >> "${artifacts}/ARTIFACTS.txt"
 
-# Keep the artifact manifest portable: runner-absolute paths cannot be used
-# by the Windows kit verifier or after downloading/extracting the archive.
 (
-	cd "${artifacts}"
-	find . \
-		-maxdepth 1 \
-		-type f \
-		! -name SHA256SUMS \
-		-print0 |
-	sort -z |
-	xargs -0 sha256sum > SHA256SUMS
+    cd "${artifacts}"
+    find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%P\0' | sort -z | xargs -0 sha256sum > SHA256SUMS
 )

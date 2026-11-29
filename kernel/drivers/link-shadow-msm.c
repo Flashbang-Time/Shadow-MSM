@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: GPL-3.0-only
+/* Exclusive command-only Pico transport. No MMC probing, DMA, DAT pins or NAND. */
+#include "shadow_link_uapi.h"
+#include <linux/delay.h>
+#include <linux/bitops.h>
+#include <linux/build_bug.h>
+#include <linux/fs.h>
+#include <linux/init.h>
+#include <linux/io.h>
+#include <linux/jiffies.h>
+#include <linux/miscdevice.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/sched.h>
+#include <linux/shadow_msm_trace.h>
+#include <linux/uaccess.h>
+#define SDCC 0x50000000U
+#define CLK 0x80000000U
+#define POWER 0x00
+#define CLOCK 0x04
+#define ARG 0x08
+#define CMD 0x0c
+#define RESP 0x14
+#define STATUS 0x34
+#define CLEAR 0x38
+#define TIMEOUT BIT(2)
+#define CRCFAIL BIT(0)
+static void __iomem *base, *clock;
+static DEFINE_MUTEX(link_mutex);
+static bool opened, ready, saved;
+static u32 saved_md, saved_ns, saved_gate;
+static u32 rd(u32 reg) { return readl(base + reg); }
+static void wr(u32 reg, u32 value)
+{
+    writel(value, base + reg);
+    /* Hardware-tested conservative settling, not only an ARM MMIO barrier. */
+    udelay(100);
+    shadow_msm_watchdog_service();
+}
+static void gate(u32 value)
+{
+    u32 g = readl(clock + 4);
+    writel((g & ~BIT(8)) | (value & BIT(8)), clock + 4);
+}
+static void stop_link(void)
+{
+    ready = false;
+    wr(CMD, 0);
+    wr(0x2c, 0);
+    wr(CLEAR, 0x7ff);
+    wr(CLOCK, 0);
+    wr(POWER, 0);
+    if (saved) {
+        gate(BIT(8));
+        writel(saved_md, clock + 0xf4);
+        writel(saved_ns, clock + 0xf8);
+        gate(saved_gate);
+        saved = false;
+    }
+}
+static int command(u32 op, u32 arg, bool response, bool crc, u32 *body)
+{
+    unsigned long end = jiffies + msecs_to_jiffies(50);
+    u32 status, terminal = response ? BIT(6) : BIT(7), polls=0;
+    wr(CMD, 0);
+    wr(0x2c, 0);
+    wr(CLEAR, 0x7ff);
+    wr(ARG, arg);
+    wr(CMD, op | BIT(10) | (response ? BIT(6) : 0));
+    do {
+        status = rd(STATUS);
+        if (status & TIMEOUT)
+            break;
+        if (status & (terminal | CRCFAIL))
+            break;
+        shadow_msm_watchdog_service();
+        cpu_relax();
+    } while (!time_after(jiffies, end) && ++polls<1000000U);
+    if (body)
+        *body = rd(RESP);
+    wr(CLEAR, status & 0x7ff);
+    wr(CMD, 0);
+    if (status & TIMEOUT)
+        return -ETIMEDOUT;
+    if (crc && (status & CRCFAIL))
+        return -EILSEQ;
+    if (!(status & (terminal | (!crc && response ? CRCFAIL : 0))))
+        return -ETIMEDOUT;
+    return 0;
+}
+static int byte_access(u32 address, bool write, u8 *value)
+{
+    u32 body = 0, arg = (write ? BIT(31) : 0) | (address << 9) | (write ? *value : 0);
+    int ret = command(52, arg, true, true, &body);
+    if (ret)
+        return ret;
+    if (body & 0xcb00U)
+        return -EIO; /* Defined R5 error bits; state bits excluded. */
+    if (write && (u8)body != *value)
+        return -EIO;
+    *value = (u8)body;
+    return 0;
+}
+static int initialize(void)
+{
+    static const u8 pins[] = {31, 30, 32, 99, 100, 101};
+    static const u8 funcs[] = {3, 3, 3, 1, 1, 1};
+    static const u32 offs[] = {0xab8, 0xabc, 0xadc};
+    static const u32 masks[] = {0xff000000, 0xf, 0xfff000};
+    static const u32 vals[] = {0x17000000, 7, 0x777000};
+    static const u32 ops[] = {0, 5, 5, 3, 7};
+    static const u32 args[] = {0, 0, 0x00300000, 0, 0x00010000};
+    static const u32 expected[] = {0, 0x10300000, 0x90300000, 0x00010700, 0x00000900};
+    u32 body;
+    int ret;
+    unsigned int i;
+    u8 value;
+    if (saved)
+        stop_link();
+    saved_md = readl(clock + 0xf4);
+    saved_ns = readl(clock + 0xf8);
+    saved_gate = readl(clock + 4);
+    saved = true;
+    for (i = 0; i < ARRAY_SIZE(pins); i++) {
+        writel(pins[i], clock + 0x920);
+        wmb();
+        writel(funcs[i] << 2, clock + 0x924);
+        wmb();
+    }
+    for (i = 0; i < ARRAY_SIZE(offs); i++)
+        writel((readl(clock + offs[i]) & ~masks[i]) | vals[i], clock + offs[i]);
+    /* Keep interface gate 7 enabled; gate only source 8 during MD/NS update.
+     * Values and bit-8 sequence recovered from AMSS, verified in native test. */
+    writel(readl(clock + 4) & ~BIT(7), clock + 4);
+    wr(CLOCK, 0);
+    gate(BIT(8));
+    udelay(125);
+    writel(0x0001ffcf, clock + 0xf4);
+    writel(0xffd00100, clock + 0xf8);
+    gate(0);
+    udelay(125);
+    if (readl(clock + 0xf4) != 0x0001ffcf || readl(clock + 0xf8) != 0xffd00100) {
+        ret = -EIO;
+        goto fail;
+    }
+    wr(CMD, 0);
+    wr(0x2c, 0);
+    wr(0x3c, 0);
+    wr(0x40, 0);
+    wr(CLEAR, 0x7ff);
+    wr(POWER, 0);
+    wr(CLOCK, 0x9113);
+    wr(POWER, 2);
+    msleep(2);
+    wr(POWER, 3);
+    msleep(2);
+    for (i = 0; i < ARRAY_SIZE(ops); i++) {
+        ret = command(ops[i], args[i], i != 0, i >= 3, &body);
+        if (ret || (i && body != expected[i])) {
+            if (!ret)
+                ret = -EPROTO;
+            goto fail;
+        }
+    }
+    for (i = 0; i < 3; i++) {
+        static const u8 hello[] = {'S', 'M', 1};
+        value = 0;
+        ret = byte_access(0xf0 + i, false, &value);
+        if (ret || value != hello[i]) {
+            if (!ret)
+                ret = -EPROTO;
+            goto fail;
+        }
+    }
+    ready = true;
+    return 0;
+fail:
+    stop_link();
+    return ret;
+}
+static int link_open(struct inode *inode, struct file *file)
+{
+    int ret = 0;
+    mutex_lock(&link_mutex);
+    if (opened)
+        ret = -EBUSY;
+    else
+        opened = true;
+    mutex_unlock(&link_mutex);
+    return ret;
+}
+static int link_release(struct inode *inode, struct file *file)
+{
+    mutex_lock(&link_mutex);
+    if (saved)
+        stop_link();
+    opened = false;
+    mutex_unlock(&link_mutex);
+    return 0;
+}
+static long link_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+    struct shadow_reg_xfer x;
+    int ret = 0;
+    if (cmd != SHADOW_LINK_RESET_IOCTL && cmd != SHADOW_LINK_XFER_IOCTL)
+        return -ENOTTY;
+    if (cmd == SHADOW_LINK_XFER_IOCTL) {
+        if (copy_from_user(&x, (void __user *)arg, sizeof(x)))
+            return -EFAULT;
+        if (!x.count || x.count > SHADOW_XFER_MAX || (x.flags & ~3U) || x.address < 0xf0 ||
+            x.address > 0x11f || ((x.flags & 2U) && x.count > 0x120 - x.address))
+            return -EINVAL;
+        x.completed = 0;
+    }
+    if (mutex_lock_interruptible(&link_mutex))
+        return -ERESTARTSYS;
+    if (cmd == SHADOW_LINK_RESET_IOCTL)
+        ret = initialize();
+    else if (!ready)
+        ret = -ENODEV;
+    else
+        for (; x.completed < x.count; x.completed++) {
+            ret = byte_access(x.address + ((x.flags & 2U) ? x.completed : 0), x.flags & 1U,
+                              &x.data[x.completed]);
+            if (ret) {
+                ready = false;
+                break;
+            }
+            cond_resched();
+        }
+    mutex_unlock(&link_mutex);
+    if (cmd == SHADOW_LINK_XFER_IOCTL && copy_to_user((void __user *)arg, &x, sizeof(x)))
+        return -EFAULT;
+    return ret;
+}
+static const struct file_operations link_fops = {.owner = THIS_MODULE,
+                                                 .open = link_open,
+                                                 .release = link_release,
+                                                 .unlocked_ioctl = link_ioctl,
+                                                 .llseek = no_llseek};
+static struct miscdevice link_device = {
+    .minor = MISC_DYNAMIC_MINOR, .name = "shadow-link", .fops = &link_fops, .mode = 0600};
+static int __init shadow_link_init(void)
+{
+    int ret;
+    BUILD_BUG_ON(sizeof(struct shadow_reg_xfer) != 112);
+    base = ioremap(SDCC, 0x1000);
+    clock = ioremap(CLK, 0x1000);
+    if (!base || !clock) {
+        ret = -ENOMEM;
+        goto fail;
+    }
+    ret = misc_register(&link_device);
+    if (!ret) {
+        pr_info("shadow-link: exclusive CMD52 transport at /dev/shadow-link\n");
+        return 0;
+    }
+fail:
+    if (base)
+        iounmap(base);
+    if (clock)
+        iounmap(clock);
+    return ret;
+}
+device_initcall(shadow_link_init);
+MODULE_LICENSE("GPL");

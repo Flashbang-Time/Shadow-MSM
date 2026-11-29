@@ -204,7 +204,12 @@ static void shadow_show_hardware(long descriptor)
 static void shadow_try_busybox(long descriptor, const char *device)
 {
 	static char *const arguments[] = {
+#ifdef SHADOW_DESKTOP_IMAGE
+		"/bin/busybox", "sh", "-c",
+		"/usr/bin/shadow-desktop </dev/null >/tmp/desktop.log 2>&1 & exec /bin/busybox sh -i", 0,
+#else
 		"/bin/busybox", "sh", "-i", 0,
+#endif
 	};
 	static char *const environment[] = {
 		"HOME=/root",

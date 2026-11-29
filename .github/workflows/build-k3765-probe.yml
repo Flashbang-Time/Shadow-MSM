@@ -37,7 +37,8 @@ jobs:
             libelf-dev \
             libc6-dev-armel-cross \
             libssl-dev \
-            python3-venv
+            python3-venv \
+            qemu-user
 
       - name: Install Shadow-MSM Python build dependencies
         run: |
@@ -79,6 +80,7 @@ jobs:
       - name: Build and verify the RAM-only probe
         env:
           SHADOW_MSM_PYTHON: ${{ github.workspace }}/.venv/bin/python
+          SHADOW_MSM_DESKTOP: "1"
         run: |
           set +e
           ./kernel/build-k3765-probe.sh \
