@@ -54,15 +54,29 @@ class Recovery(unittest.TestCase):
                     crc=((crc<<1)&127)^(9 if feedback else 0)
             frame=data+bytes(((crc<<1)|1,))
             wire=int.from_bytes(frame,'big')
-            tx=m.SM(m.program('tx',source))
+            tx=m.SM(m.program('tx',source),autopush=32)
             tx.tx=[(~(wire>>16))&0xffffffff,((~wire)&65535)<<16]
             observed=[]
             for _ in range(56):
                 for cycle in range(312):
-                    tx.tick(int(cycle>=156),1)
+                    tx.tick(int(cycle>=156),1-tx.direction)
                     if cycle==156:observed.append(1-tx.direction)
             self.assertEqual(observed[4:52],m.bits(frame),hex(value))
             self.assertEqual(tx.direction,0)
+            self.assertEqual(tx.rx,[int.from_bytes(frame[:4],'big'),int.from_bytes(frame[4:],'big')])
+
+    def test_r4_pad_readback_and_stuck_low_detection(self):
+        frame=bytes.fromhex('3f10300000ff');wire=int.from_bytes(frame,'big')
+        for period in (32,312,868):
+            for stuck in (False,True):
+                tx=m.SM(m.program('tx',source),autopush=32)
+                tx.tx=[(~(wire>>16))&0xffffffff,((~wire)&65535)<<16]
+                for _ in range(56):
+                    for cycle in range(period):
+                        tx.tick(int(cycle>=period//2),0 if stuck else 1-tx.direction)
+                expected=[0,0] if stuck else [0x3f103000,0xff]
+                self.assertEqual(tx.rx,expected)
+                self.assertEqual(tx.direction,0)
 
     def test_original_wait_loses_first_cmd0_after_low_idle(self):
         frame='400000000095'
@@ -84,9 +98,9 @@ class Recovery(unittest.TestCase):
                             self.assertEqual(sm.rx,expected)
                             self.assertEqual(sm.direction,0)
 
-    def test_memory_budget_and_wire_tx_unchanged(self):
+    def test_instruction_memory_and_guard(self):
         self.assertEqual(len(m.program('rx',source))+len(m.program('guard',source)),32)
-        self.assertEqual(m.program('tx',source),m.program('tx'))
+        self.assertLessEqual(len(m.program('tx',source)),32)
         self.assertEqual(m.program('guard',source),m.program('guard'))
 
     def test_reset_discards_partial_frame_before_next_command(self):

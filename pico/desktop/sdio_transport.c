@@ -31,6 +31,7 @@ static struct desktop_rx_watch rx_watch;
 static uint32_t bad_run;
 static uint32_t prepared_query_ocr;
 static uint32_t tx_enable_mask;
+static uint32_t expected_wire[2];
 struct event {
     uint32_t first, tail, ocr;
     uint32_t irq_flags, tail_gap_us, work_us;
@@ -42,25 +43,29 @@ static struct event events[QUEUE_SIZE];
 static _Atomic uint32_t event_head, event_tail;
 static _Atomic uint32_t trace_status[DESKTOP_TRACE_STATUS_WORDS];
 
-enum { IGNORE, BAD, QUEUED, LATE, DONE, ABORT, RECOVER };
+enum { IGNORE, BAD, QUEUED, LATE, DONE, ABORT, RECOVER, PAD };
 static uint32_t prefix_seen_us, final_enter_us, final_flags, tail_gap_us;
 static bool prefix_seen;
 static uint32_t launch_delay_us;
 static bool query_launched;
 
-static void record(uint32_t first, uint32_t tail, uint32_t ocr, uint8_t action)
+static void publish_event(struct event value)
 {
     uint32_t head = atomic_load_explicit(&event_head,memory_order_relaxed);
     if (head - atomic_load_explicit(&event_tail,memory_order_acquire) == QUEUE_SIZE) {
         dropped++;
         return;
     }
-    events[head % QUEUE_SIZE] = (struct event){
+    events[head % QUEUE_SIZE] = value;
+    atomic_store_explicit(&event_head,head+1U,memory_order_release);
+}
+static void record(uint32_t first, uint32_t tail, uint32_t ocr, uint8_t action)
+{
+    publish_event((struct event){
         .first = first, .tail = tail, .ocr = ocr,
         .irq_flags = final_flags, .tail_gap_us = tail_gap_us,
         .work_us = time_us_32() - final_enter_us, .launch_us = launch_delay_us,
-        .fast_query = query_launched, .action = action};
-    atomic_store_explicit(&event_head,head+1U,memory_order_release);
+        .fast_query = query_launched, .action = action});
 }
 static void release_cmd(void)
 {
@@ -70,6 +75,7 @@ static void release_cmd(void)
 }
 static void prepare_wire(const uint32_t wire[2])
 {
+    expected_wire[0]=wire[0];expected_wire[1]=wire[1]&0xffffU;
     uint32_t words[2] = {~wire[0], (~wire[1] & 0xffffU) << 16};
     pio_sm_clear_fifos(pio1, TX_SM);
     pio_sm_restart(pio1, TX_SM);
@@ -221,6 +227,14 @@ static void tx_irq(void)
         return;
     release_cmd();
     pio_interrupt_clear(pio1, 0);
+    /* Actual digital CMD pad samples at each response rising edge. Input
+     * synchronizer/PIO latency is included; this is not an analog measurement. */
+    if(pio_sm_get_rx_fifo_level(pio1,TX_SM)==2U) {
+        uint32_t first=pio_sm_get(pio1,TX_SM),tail=pio_sm_get(pio1,TX_SM);
+        publish_event((struct event){.first=first,.tail=tail&0xffffU,
+            .ocr=expected_wire[0],.irq_flags=expected_wire[1],
+            .work_us=time_us_32()-tx_started,.action=PAD});
+    }
     completed++;
     record(0, 0, 0, DONE);
     receiver_arm();
@@ -277,10 +291,13 @@ static void init_pio(void)
         pio_encode_jmp_x_dec(1),          pio_encode_pull(false, true),
         pio_encode_set(pio_x, 31),        pio_encode_wait_gpio(false, CLK),
         pio_encode_out(pio_pindirs, 1), // latch is always zero
-        pio_encode_wait_gpio(true, CLK),  pio_encode_jmp_x_dec(6),
+        pio_encode_wait_gpio(true, CLK),  pio_encode_in(pio_pins, 1),
+        pio_encode_jmp_x_dec(6),
         pio_encode_pull(false, true),     pio_encode_set(pio_x, 15),
         pio_encode_wait_gpio(false, CLK), pio_encode_out(pio_pindirs, 1),
-        pio_encode_wait_gpio(true, CLK),  pio_encode_jmp_x_dec(12),
+        pio_encode_wait_gpio(true, CLK),  pio_encode_in(pio_pins, 1),
+        pio_encode_jmp_x_dec(13),
+        pio_encode_push(false, true), /* remaining 16 pad bits */
         pio_encode_set(pio_pindirs, 0), // explicit final release
         pio_encode_irq_wait(false, 0),
     };
@@ -288,7 +305,7 @@ static void init_pio(void)
     rx_offset = pio_add_program(pio0, &program);
     program = (struct pio_program){guard, 6, -1};
     guard_offset = pio_add_program(pio0, &program);
-    program = (struct pio_program){tx, 18, -1};
+    program = (struct pio_program){tx, 21, -1};
     tx_offset = pio_add_program(pio1, &program);
     pio_sm_config c = pio_get_default_sm_config();
     sm_config_set_wrap(&c, rx_offset, rx_offset + 25);
@@ -301,7 +318,9 @@ static void init_pio(void)
     sm_config_set_wrap(&c, guard_offset, guard_offset + 5);
     pio_sm_init(pio0, GUARD_SM, guard_offset, &c);
     c = pio_get_default_sm_config();
-    sm_config_set_wrap(&c, tx_offset, tx_offset + 17);
+    sm_config_set_wrap(&c, tx_offset, tx_offset + 20);
+    sm_config_set_in_pins(&c,CMD);
+    sm_config_set_in_shift(&c,false,true,32);
     sm_config_set_out_pins(&c, CMD, 1);
     sm_config_set_set_pins(&c, CMD, 1);
     sm_config_set_out_shift(&c, false, false, 32);
