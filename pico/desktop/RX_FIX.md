@@ -1,5 +1,32 @@
 # Pico desktop RX recovery fix
 
+## Revision 3: overlapping zero-prefix detection
+
+Direct COM3 capture from the running OEM144 retry loop found CMD5 repeatedly
+decoded as raw `5000000005b0`, instead of `45000000005b`. Revision 2 was confirmed
+running, with approximately 111 us between its first-word and tail handlers.
+
+The start search accepted 01, but on 00 it discarded BOTH zeros. Clocked low
+idle of odd length therefore made it discard the real command start bit and
+begin at the later 01 inside the command index. The cycle model reproduces
+the exact live four-bit shift with a single preceding clocked zero.
+
+Revision 3 changes instruction 7 from jump-to-start-search to jump-to-direction
+test: the second zero is retained as the next possible start bit. Detection
+therefore slides one bit at a time through any run of zeros. TX, guard, CRC,
+clock and watchdog settings are unchanged.
+
+The regression tests reproduce the previous bad frame and verify correct CMD5
+after 0..32 clocked idle zeros. CMD0, CMD5 and CMD52 boundaries are tested across
+0..16 zeros at model periods 16, 32, 312 and 868 system cycles. These tests
+model instruction scheduling, not electrical margins. Physical confirmation
+of the full desktop remains necessary.
+
+Flash `shadow_desktop_rx3.uf2`; the running modem can continue retrying without
+a modem reboot. Leave the viewer closed for the first direct COM3 verification.
+
+## Earlier receive recovery fixes
+
 The supplied hardware trace captured initialization and 49 responses before a
 run of invalid command candidates. That run added no late responses, TX aborts
 or lost events. It does not identify the first physical corruption. It does

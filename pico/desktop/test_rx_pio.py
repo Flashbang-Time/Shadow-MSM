@@ -17,6 +17,32 @@ def capture(code,frame,idle_cmd=1,idle_clk=0,period=312):
     return sm
 
 class Recovery(unittest.TestCase):
+    def test_live_four_bit_shift_reproduced_and_fixed(self):
+        fixed=m.program('rx',source)
+        previous=list(fixed);previous[7]=('jmp',['0'])
+        def run(code,zeros):
+            sm=m.SM(code)
+            for bit in [0]*zeros+m.bits(bytes.fromhex('45000000005b'))+[0]*8:
+                for cycle in range(312):sm.tick(int(cycle>=156),bit)
+            return sm.rx
+        # Exact bad raw frame observed on live COM3, not a guessed pattern.
+        self.assertEqual(run(previous,1),[0x50000000,0x05b0])
+        for zeros in range(33):
+            self.assertEqual(run(fixed,zeros),[0x45000000,0x005b],zeros)
+
+    def test_command_boundaries_after_clocked_low_idle(self):
+        for frame in ('400000000095','45000000005b','748002047c45',
+                      '74800206035d','7400020800dd'):
+            data=bytes.fromhex(frame)
+            expected=[int.from_bytes(data[:4],'big'),int.from_bytes(data[4:],'big')]
+            for zeros in range(17):
+                for period in (16,32,312,868):
+                    with self.subTest(frame=frame,zeros=zeros,period=period):
+                        sm=m.SM(m.program('rx',source))
+                        for bit in [0]*zeros+m.bits(data)+[0]*8:
+                            for cycle in range(period):sm.tick(int(cycle>=period//2),bit)
+                        self.assertEqual(sm.rx,expected)
+
     def test_all_r5_output_bytes(self):
         # Independent bitwise CRC and wire-level output model, including 0x7c.
         for value in range(256):

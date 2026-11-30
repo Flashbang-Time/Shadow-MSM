@@ -6,11 +6,11 @@ import py_compile
 import zipfile
 
 root=Path(__file__).resolve().parents[2]
-out=root.parents[1]/'outputs/shadow-desktop-rx-fix.zip'
+out=root.parents[1]/'outputs/shadow-desktop-rx3.zip'
 fw=root/'build/desktop-pico/shadow_desktop.uf2'
 py_compile.compile(str(root/'pico/desktop/capture_link.py'),doraise=True)
 with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
-    z.write(fw,'shadow_desktop_rx_fix.uf2')
+    z.write(fw,'shadow_desktop_rx3.uf2')
     z.write(root/'pico/desktop/capture_link.py','link-trace/capture_link.py')
     z.write(root/'pico/usb_display/viewer/protocol.py','link-trace/protocol.py')
     z.write(root/'pico/desktop/TRACE.md','LINK_TRACE_README.md')
@@ -28,7 +28,7 @@ with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
                'py -3.9 link-trace\\capture_link.py --port COM3 '
                '--log pico-link-trace.log %*\r\npause\r\n')
     z.writestr('link-trace/BUILD_INFO.txt',
-               'RX fix: clock-aligned start search + bounded partial-frame recovery.\n'
+               'RX revision 3: retain overlapping zero in 01 start-prefix search.\n'
                'Stock 125 MHz; TX, clock source and response guard unchanged.\n'
                'Pico UF2 SHA256: '+hashlib.sha256(fw.read_bytes()).hexdigest()+'\n'
                'Build and capture parser self-test passed. Hardware capture pending.\n')
@@ -38,5 +38,5 @@ with zipfile.ZipFile(out) as z:
     old=root/'build/shadow-linux-desktop-kit/SHA256SUMS'
     tracked={line.split('  ',1)[1] for line in old.read_text().splitlines()}
     assert not (set(z.namelist())&tracked)
-(out.parent/'shadow_desktop_rx_fix.uf2').write_bytes(fw.read_bytes())
+(out.parent/'shadow_desktop_rx3.uf2').write_bytes(fw.read_bytes())
 print('Verified trace archive:',out,out.stat().st_size,'bytes; no existing kit file replaced')

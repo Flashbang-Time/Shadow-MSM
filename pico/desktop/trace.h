@@ -3,7 +3,7 @@
 #define DESKTOP_TRACE_H
 #include <stdint.h>
 #define DESKTOP_TRACE_TYPE 8U
-#define DESKTOP_TRACE_VERSION 0x00010002U
+#define DESKTOP_TRACE_VERSION 0x00010003U
 #define DESKTOP_TRACE_STATUS_WORDS 18U
 #define DESKTOP_TRACE_EVENT_WORDS 9U
 /* Core 0 consumer; core 1 is the sole producer. Snapshots are approximate. */

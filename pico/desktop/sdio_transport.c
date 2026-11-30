@@ -240,7 +240,10 @@ static void init_pio(void)
         pio_encode_wait_gpio(false, CLK), // 4
         pio_encode_wait_gpio(true, CLK),  // 5
         pio_encode_jmp_pin(8),            // 6: host direction one?
-        pio_encode_jmp(0),                // 7
+        /* If the direction bit is also zero, it is the next possible start
+         * bit. Retain it and test the following bit instead of dropping two
+         * zeros at once. Otherwise odd low-idle clocks shift CMD5 by 4 bits. */
+        pio_encode_jmp(4),                // 7: sliding 01-prefix search
         pio_encode_set(pio_y, 1),         // 8
         pio_encode_mov(pio_isr, pio_y),   // 9: seed prefix 01
         pio_encode_set(pio_x, 29),        // 10

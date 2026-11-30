@@ -15,7 +15,7 @@ for root in list(here.parents)[:3]:
 from protocol import Parser, encode, ACK, PRESENT, RESYNC
 
 TRACE=8
-VERSION=0x10002
+VERSION=0x10003
 ACTIONS=('IGNORE','BAD','QUEUED','LATE','DONE','ABORT','RECOVER')
 
 def describe(payload):
@@ -24,7 +24,7 @@ def describe(payload):
     if kind==1:
         if len(payload)!=76:raise ValueError('bad status length')
         v,rx,bad,tx,done,late,abort,lost,busy,rpc,tpc,ri,ti,pins,rf,tf,ready,queued=struct.unpack_from('<18I',payload,4)
-        if v not in (0x10001,VERSION):raise ValueError('unsupported trace version')
+        if v not in (0x10001,0x10002,VERSION):raise ValueError('unsupported trace version')
         return [f'STATUS firmware=LINK_TRACE_V1 revision={v&65535} rx={rx} bad={bad} tx={tx} done={done} '
                 f'late={late} abort={abort} lost={lost} busy={busy} '
                 f'rx_pc={rpc} tx_pc={tpc} irq={ri:02x}/{ti:02x} '
