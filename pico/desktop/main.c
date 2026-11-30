@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "desktop_io.h"
+#include "desktop_scene.h"
+#include "pico/multicore.h"
+#include "pico/stdlib.h"
+#include "tusb.h"
+#include <string.h>
+void desktop_sdio_start(void);
+void desktop_sdio_poll(void);
+static struct sd_scene desired, front;
+static struct smd_parser parser;
+static uint8_t pending[SMD_TILES], dirty[SMD_TILES], payload[SMD_MAX_PAYLOAD], tx[SMD_MAX_PACKET];
+static size_t tx_size, tx_at;
+static uint32_t sequence, ack, await, frames, last_present, tiles;
+static uint32_t last_motion;
+static uint8_t desired_fence, front_fence, buttons;
+static unsigned phase, next_tile;
+static bool waiting, resync, connected;
+static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
+static void sdio_core(void)
+{
+    desktop_sdio_start();
+    for (;;) {
+        desktop_sdio_poll();
+        busy_wait_us_32(25);
+    }
+}
+static void receive(void *ctx, uint8_t type, uint32_t seq, const uint8_t *p, uint32_t n)
+{
+    (void)ctx;
+    (void)seq;
+    if (type == SMD_ACK && n == 4)
+        ack = smd_get32(p);
+    else if (type == SMD_RESYNC && !n)
+        resync = true;
+    else if (type == SMD_INPUT && n == 12 && p[0] >= 1 && p[0] <= 3 && p[1] <= 1) {
+        int x = (int16_t)smd_get16(p + 4), y = (int16_t)smd_get16(p + 6);
+        sd_scene_cursor(&desired, x, y, pending);
+        if (p[0] == 3) {
+            unsigned b = smd_get16(p + 2);
+            if (b >= 1 && b <= 3) {
+                if (p[1])
+                    buttons |= (uint8_t)(1U << (b - 1));
+                else
+                    buttons &= (uint8_t)~(1U << (b - 1));
+            }
+        }
+        /* Idle pointer moves stay local; send buttons/keys and drag motion. */
+        if (p[0] != 2 || (buttons && (uint32_t)(now_ms()-last_motion)>=100U)) {
+            desktop_io_event(p);
+            if(p[0]==2)last_motion=now_ms();
+        }
+    }
+}
+static void packet(uint8_t type, size_t n)
+{
+    tx_size = smd_packet(tx, sizeof(tx), type, ++sequence, payload, (uint32_t)n);
+    tx_at = 0;
+}
+static void new_frame(void)
+{
+    front = desired;
+    memcpy(dirty, pending, sizeof(dirty));
+    memset(pending, 0, sizeof(pending));
+    front_fence = desired_fence;
+    next_tile = tiles = 0;
+}
+static void restart_usb(void)
+{
+    phase = 0;
+    waiting = false;
+    resync = false;
+    memset(pending, 1, sizeof(pending));
+    new_frame();
+}
+static void prepare(void)
+{
+    uint32_t now = now_ms();
+    if (resync)
+        restart_usb();
+    if (waiting) {
+        if (ack != await) {
+            if ((uint32_t)(now - last_present) > 5000)
+                restart_usb();
+            else
+                return;
+        } else {
+            desktop_io_presented(front_fence);
+            if ((uint32_t)(now - last_present) < 50)
+                return;
+            waiting = false;
+            new_frame();
+        }
+    }
+    if (phase == 0) {
+        smd_put16(payload, 960);
+        smd_put16(payload + 2, 540);
+        smd_put16(payload + 4, 32);
+        smd_put16(payload + 6, 16);
+        smd_put32(payload + 8, 1);
+        packet(SMD_HELLO, 12);
+        phase = 1;
+        return;
+    }
+    if (phase == 1) {
+        smd_put16(payload, front.background);
+        packet(SMD_CLEAR, 2);
+        phase = 2;
+        return;
+    }
+    while (next_tile < SMD_TILES) {
+        unsigned t = next_tile++;
+        if (!dirty[t])
+            continue;
+        packet(SMD_TILE, sd_scene_tile(&front, t, payload));
+        tiles++;
+        return;
+    }
+    smd_put32(payload, frames++);
+    smd_put32(payload + 4, now);
+    smd_put32(payload + 8, tiles);
+    packet(SMD_PRESENT, 12);
+    await = sequence;
+    last_present = now;
+    waiting = true;
+}
+int main(void)
+{
+    desktop_io_init();
+    sd_scene_init(&desired);
+    memset(pending, 1, sizeof(pending));
+    multicore_launch_core1(sdio_core);
+    tusb_init();
+    for (;;) {
+        tud_task();
+        struct sd_queued q;
+        for (unsigned i = 0; i < 4 && desktop_io_next(&q); i++) {
+            if (sd_scene_apply(&desired, q.data, q.size, pending)) {
+                desired_fence = q.sequence;
+                desktop_io_applied(&q);
+            }
+        }
+        if (!tud_cdc_connected()) {
+            connected = false;
+            tx_size = tx_at = 0;
+            parser.used = 0;
+            continue;
+        }
+        if (!connected) {
+            connected = true;
+            sequence = ack = 0;
+            restart_usb();
+        }
+        for (unsigned n = 0; n < 128 && tud_cdc_available(); n++) {
+            uint8_t b;
+            if (tud_cdc_read(&b, 1) != 1)
+                break;
+            if (smd_feed(&parser, b, receive, NULL) < 0)
+                resync = true;
+        }
+        if (tx_at == tx_size)
+            prepare();
+        if (tx_at < tx_size) {
+            size_t n = tx_size - tx_at;
+            uint32_t space = tud_cdc_write_available();
+            if (n > space)
+                n = space;
+            if (n)
+                tx_at += tud_cdc_write(tx + tx_at, (uint32_t)n);
+            tud_cdc_write_flush();
+        }
+    }
+}

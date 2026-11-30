@@ -6,6 +6,11 @@ on:
     paths:
       - ".github/workflows/build-k3765-probe.yml"
       - "kernel/**"
+      - "desktop/desktop_model.*"
+      - "desktop/linux_*"
+      - "desktop/desktop_protocol.*"
+      - "desktop/build_linux.py"
+      - "desktop/shadow_link_uapi.h"
       - "work/build_linux_image_bl1.py"
       - "requirements.txt"
 
@@ -56,9 +61,13 @@ jobs:
 
       - name: Fetch and verify official BusyBox 1.36.1
         run: |
-          curl --fail --location --retry 3 \
-            --output busybox-1.36.1.tar.bz2 \
-            https://busybox.net/downloads/busybox-1.36.1.tar.bz2
+          for source in \
+            https://busybox.net/downloads/busybox-1.36.1.tar.bz2 \
+            https://sources.buildroot.net/busybox/busybox-1.36.1.tar.bz2 \
+            https://sources.openwrt.org/busybox-1.36.1.tar.bz2; do
+            if curl --fail --location --connect-timeout 10 --max-time 60 --retry 1 \
+              --output busybox-1.36.1.tar.bz2 "${source}"; then break; fi
+          done
           echo \
             "b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314  busybox-1.36.1.tar.bz2" \
             | sha256sum --check --strict

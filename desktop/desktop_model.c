@@ -93,7 +93,7 @@ int sd_desktop_publish(struct sd_desktop *m, sd_send_fn send, void *ctx)
     TRY(text(send, ctx, 9, 0, 54, 244, INK, 3, "PI"));
     TRY(text(send, ctx, 10, 0, 33, 296, WHITE, 1, "PI CALCULATOR"));
     TRY(text(send, ctx, 11, 0, 24, 476, 0x7dff, 1,
-             "CLICK AN ICON / DRAG WINDOWS / ESC CLOSES / H AND P OPEN APPS"));
+             "CLICK ICONS / DRAG WINDOWS / H OR P / ESC CLOSES"));
     TRY(rect(send, ctx, 12, 1, 0, 0, 420, 210, 0x8c71, 1));
     TRY(rect(send, ctx, 13, 1, 2, 2, 416, 206, 0xef7d, 1));
     TRY(rect(send, ctx, 14, 1, 3, 3, 414, 28, BLUE, 1));
