@@ -28,7 +28,12 @@ int sd_packet_valid(const uint8_t *p, size_t n)
         crc = sd_crc16(crc, p[i]);
     if (crc)
         return 0;
-    n -= 2;
+    return sd_packet_shape(p, n - 2);
+}
+int sd_packet_shape(const uint8_t *p, size_t n)
+{
+    if (!p || !n || n > SD_PACKET_MAX - 2U)
+        return 0;
     switch (p[0]) {
     case SD_CLEAR:
         return n == 3;

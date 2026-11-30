@@ -36,4 +36,6 @@ uint16_t sd_crc16(uint16_t crc, uint8_t value);
 /* Appends big-endian CRC16; complete packet has CCITT residue zero. */
 size_t sd_packet_finish(uint8_t packet[SD_PACKET_MAX], size_t size);
 int sd_packet_valid(const uint8_t *packet, size_t size);
+/* Shape only: payload size excludes CRC. Caller must validate CRC separately. */
+int sd_packet_shape(const uint8_t *packet, size_t payload_size);
 #endif

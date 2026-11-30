@@ -14,6 +14,7 @@ static _Atomic uint32_t cmd_head, cmd_tail, event_head, event_tail, generation, 
 static _Atomic uint32_t applied, presented;
 static uint8_t staging[SD_PACKET_MAX], last[SD_PACKET_MAX], used, last_size, last_sequence, valid,
     error;
+static uint16_t staging_crc;
 void desktop_io_init(void)
 {
     atomic_init(&cmd_head, 0);
@@ -25,10 +26,12 @@ void desktop_io_init(void)
     atomic_init(&applied, 0);
     atomic_init(&presented, 0);
     used = last_size = last_sequence = valid = error = 0;
+    staging_crc = 0xffff;
 }
 void desktop_io_session(void)
 {
     used = last_size = last_sequence = valid = error = 0;
+    staging_crc = 0xffff;
     atomic_store_explicit(&generation, atomic_load_explicit(&generation, memory_order_relaxed) + 1U,
                           memory_order_release);
     atomic_store(&applied, 0);
@@ -50,6 +53,7 @@ uint8_t desktop_io_access(uint32_t a, uint8_t write, uint8_t *v)
         if (*v != 0xa5)
             return 8;
         used = error = 0;
+        staging_crc = 0xffff;
         return 0;
     }
     if (a == SD_GPU_DATA && write) {
@@ -58,10 +62,12 @@ uint8_t desktop_io_access(uint32_t a, uint8_t write, uint8_t *v)
             return 8;
         }
         staging[used++] = *v;
+        /* Spread CRC work over byte writes, outside the commit deadline. */
+        staging_crc = sd_crc16(staging_crc, *v);
         return 0;
     }
     if (a == SD_GPU_COMMIT && write) {
-        if (!sd_packet_valid(staging, used)) {
+        if (used < 3 || staging_crc || !sd_packet_shape(staging, used - 2U)) {
             error = 1;
             return 8;
         }
@@ -71,6 +77,7 @@ uint8_t desktop_io_access(uint32_t a, uint8_t write, uint8_t *v)
                 return 8;
             }
             used = 0;
+            staging_crc = 0xffff;
             return 0;
         }
         h = atomic_load_explicit(&cmd_head, memory_order_relaxed);
@@ -89,6 +96,7 @@ uint8_t desktop_io_access(uint32_t a, uint8_t write, uint8_t *v)
         last_sequence = *v;
         valid = 1;
         used = error = 0;
+        staging_crc = 0xffff;
         atomic_store_explicit(&cmd_head, h + 1, memory_order_release);
         return 0;
     }

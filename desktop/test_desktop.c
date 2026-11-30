@@ -47,6 +47,31 @@ static void setup(void)
     f.cmd=7;f.arg=0x00010000;assert(echo_card_command(&endpoint,f,wire));
     assert(read_reg(0xf0)=='S' && read_reg(0xf1)=='M' && read_reg(0xf3)==3);
 }
+static void commit_validation(void)
+{
+    uint8_t text[SD_PACKET_MAX]={SD_TEXT,0,0,1};
+    text[10]=1;memset(text+11,'A',SD_TEXT_MAX);
+    size_t n=sd_packet_finish(text,11+SD_TEXT_MAX);
+    assert(n==61 && sd_packet_valid(text,n));
+    /* Reject a changed byte at every position, including both CRC bytes. */
+    for(size_t i=0;i<n;i++){
+        text[i]^=1;stage(text,n);uint8_t v=1;
+        assert(access(SD_GPU_COMMIT,1,&v)==8);text[i]^=1;
+    }
+    stage(text,n);write_reg(SD_GPU_COMMIT,1);
+    struct sd_queued q;assert(desktop_io_next(&q));
+    assert(q.size==n && !memcmp(q.data,text,n));
+    /* A valid CRC cannot legalize malformed packet fields. */
+    text[10]=0;n=sd_packet_finish(text,11+SD_TEXT_MAX);
+    stage(text,n);uint8_t v=2;assert(access(SD_GPU_COMMIT,1,&v)==8);
+    /* Reset discards a partial packet and its running CRC. */
+    write_reg(SD_GPU_RESET,0xa5);write_reg(SD_GPU_DATA,0xff);
+    uint8_t fence[SD_PACKET_MAX]={SD_FENCE};n=sd_packet_finish(fence,1);
+    stage(fence,n);write_reg(SD_GPU_COMMIT,2);assert(desktop_io_next(&q));
+    assert(q.size==n && !memcmp(q.data,fence,n));
+    desktop_io_session();stage(fence,n);write_reg(SD_GPU_COMMIT,3);
+    assert(desktop_io_next(&q));assert(!desktop_io_next(&q));
+}
 static void event(struct sd_desktop *m,unsigned kind,unsigned down,unsigned key,int x,int y)
 {
     uint8_t e[12]={(uint8_t)kind,(uint8_t)down};sd_put16(e+2,(uint16_t)key);sd_put16(e+4,(uint16_t)x);sd_put16(e+6,(uint16_t)y);
@@ -77,7 +102,7 @@ static void raw_image(FILE *f)
 int main(int argc,char **argv)
 {
     uint16_t crc=0xffff;const char *vector="123456789";for(unsigned i=0;i<9;i++)crc=sd_crc16(crc,(uint8_t)vector[i]);assert(crc==0x29b1);
-    setup();char pi[24];sd_calculate_pi(pi);assert(!strcmp(pi,"3.141592653589"));
+    setup();commit_validation();setup();char pi[24];sd_calculate_pi(pi);assert(!strcmp(pi,"3.141592653589"));
     /* The streaming extension retains standard CMD52 read-after-write. */
     uint32_t raw_wire[2];
     struct probe_frame raw_frame={.cmd=52,.valid=true,
