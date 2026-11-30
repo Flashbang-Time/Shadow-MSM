@@ -8,8 +8,9 @@ failures specifically to whole-packet commit validation. The wire-level cause
 is still unresolved.
 
 This firmware retains the current desktop and incremental CRC implementation,
-and adds opt-in framed USB diagnostics. It changes no clock, voltage, PIO program
-or response deadline. Core 1 publishes approximate status snapshots and writes
+and includes opt-in framed USB diagnostics. Revision 2 fixes RX start detection
+and adds partial-frame recovery (see RX_FIX_README.md). It changes no clock,
+voltage, TX program or response deadline. Core 1 publishes approximate status snapshots and writes
 events to a bounded 64-entry single-producer/single-consumer ring. Core 0 reads
 the ring using C11 acquire/release ordering and formats USB packets. No USB
 formatting occurs in a PIO interrupt handler. Lost events are counted.
@@ -25,7 +26,7 @@ compare results cautiously. Disconnecting exits trace mode.
 ## Run
 
 1. Close the viewer and any older Pico capture process.
-2. Flash `shadow_desktop_trace.uf2` to the Pico.
+2. Flash `shadow_desktop_rx_fix.uf2` to the Pico.
 3. In the existing desktop kit folder, extract the trace update ZIP. Run
    `TRACE_LINK.cmd` (defaults to COM3), or run:
 
@@ -46,6 +47,8 @@ compare results cautiously. Disconnecting exits trace mode.
 `TX_DONE` means the PIO released CMD, also without implying host acceptance.
 `LATE` reports rejection by the existing 24-clock deadline guard. `TX_ABORT`
 records RX/TX program counters and elapsed CPU microseconds before recovery.
+`RX_RECOVER` reports a stalled partial candidate discarded after 5 ms; the
+current host's captured commands take approximately 120 us without such gaps.
 Raw command frames and handler timings help distinguish CRC rejection,
 receiver desynchronization, late launches and incomplete transmissions.
 

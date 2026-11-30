@@ -6,6 +6,7 @@
 #include "pico/stdlib.h"
 #include "probe.h"
 #include "trace.h"
+#include "rx_recovery.h"
 #include <stdatomic.h>
 #ifdef SHADOW_ECHO_CARD
 #include "card.h"
@@ -26,6 +27,8 @@ static unsigned rx_offset, guard_offset, tx_offset;
 static volatile bool active, tx_busy;
 static volatile uint32_t tx_started, received, invalid, sent, completed, late, aborted, dropped;
 static struct probe_state card;
+static struct desktop_rx_watch rx_watch;
+static uint32_t bad_run;
 static uint32_t prepared_query_ocr;
 static uint32_t tx_enable_mask;
 struct event {
@@ -39,7 +42,7 @@ static struct event events[QUEUE_SIZE];
 static _Atomic uint32_t event_head, event_tail;
 static _Atomic uint32_t trace_status[DESKTOP_TRACE_STATUS_WORDS];
 
-enum { IGNORE, BAD, QUEUED, LATE, DONE, ABORT };
+enum { IGNORE, BAD, QUEUED, LATE, DONE, ABORT, RECOVER };
 static uint32_t prefix_seen_us, final_enter_us, final_flags, tail_gap_us;
 static bool prefix_seen;
 static uint32_t launch_delay_us;
@@ -85,6 +88,7 @@ static void receiver_arm(void)
     pio_sm_restart(pio0, GUARD_SM);
     pio0->irq = 0xfU;
     prefix_seen = false;
+    rx_watch.partial = false;
     pio_sm_exec(pio0, RX_SM, pio_encode_jmp(rx_offset));
     pio_sm_exec(pio0, GUARD_SM, pio_encode_jmp(guard_offset));
     // Prepare the known CMD5(arg=0) response while the bus is idle. The final
@@ -163,8 +167,11 @@ static void rx_irq(void)
     uint32_t ocr = 0;
     uint32_t wire[2];
     bool respond;
-    if (!f.valid)
+    if (!f.valid) {
         invalid++;
+        bad_run++;
+    } else
+        bad_run = 0;
 #ifdef SHADOW_ECHO_CARD
     respond = echo_card_command(&endpoint, f, wire);
     if (respond) ocr = (wire[0] << 8) | (wire[1] >> 8);
@@ -178,8 +185,8 @@ static void rx_irq(void)
     if (!respond) {
 #ifdef SHADOW_ECHO_CARD
 
-        /* Count every rejected candidate, log only initial/power-of-two ones. */
-        if (f.valid || invalid <= 4U || !(invalid & (invalid - 1U)))
+        /* Preserve the onset of EACH error run, not only lifetime powers of 2. */
+        if (f.valid || bad_run <= 4U || !(bad_run & (bad_run - 1U)))
 #endif
         record(first, tail, 0, f.valid ? IGNORE : BAD);
         receiver_arm();
@@ -222,7 +229,11 @@ static void init_pio(void)
 {
     // PIO0 RX sees pad inputs even though PIO1 owns CMD output enable.
     uint16_t rx[] = {
-        pio_encode_wait_gpio(true, CMD),  // 0: require idle
+        /* CMD can remain low while the modem powers its slot down. Waiting
+         * asynchronously for CMD=1 loses the next CMD0's zero start bit and
+         * can mistake its direction/CRC bits for a new frame. Seek start bits
+         * only at host clock edges, including the first edge after a gap. */
+        pio_encode_jmp(1),                // 0: clock-aligned start search
         pio_encode_wait_gpio(false, CLK), // 1
         pio_encode_wait_gpio(true, CLK),  // 2
         pio_encode_jmp_pin(1),            // 3: start zero?
@@ -326,8 +337,8 @@ static void stop(void)
     restore_interrupts(saved);
 }
 
-/* The PIO programs and RX/TX launch paths above are mechanically reused from
- * the hardware-verified echo transport. USB logging/capture are omitted here.
+/* TX/guard and launch paths derive from the hardware-verified echo transport.
+ * RX start search is clock-aligned; stalled candidates have bounded recovery.
  * This core owns SDIO IRQs; core 0 owns USB and rasterization. */
 void desktop_sdio_start(void)
 {
@@ -341,6 +352,14 @@ void desktop_sdio_poll(void)
         uint32_t elapsed=time_us_32()-tx_started;
         record(pio_sm_get_pc(pio1,TX_SM),pio_sm_get_pc(pio0,RX_SM),elapsed,ABORT);
         release_cmd();pio_interrupt_clear(pio1,0);aborted++;receiver_arm();
+    }
+    uint32_t now=time_us_32(), pc=pio_sm_get_pc(pio0,RX_SM);
+    unsigned relative_pc=pc>=rx_offset ? pc-rx_offset : 32U;
+    uint32_t partial_since=rx_watch.since;
+    if(active && desktop_rx_stalled(&rx_watch,now,relative_pc,tx_busy,
+                                    (pio0->irq&1U)!=0)) {
+        record(relative_pc,pio0->irq,now-partial_since,RECOVER);
+        receiver_arm();
     }
     restore_interrupts(saved);
     /* Publish approximate counters outside the interrupt-masked section. */

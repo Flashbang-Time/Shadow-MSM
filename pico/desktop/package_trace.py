@@ -6,22 +6,30 @@ import py_compile
 import zipfile
 
 root=Path(__file__).resolve().parents[2]
-out=root.parents[1]/'outputs/shadow-desktop-link-trace-v2.zip'
+out=root.parents[1]/'outputs/shadow-desktop-rx-fix.zip'
 fw=root/'build/desktop-pico/shadow_desktop.uf2'
 py_compile.compile(str(root/'pico/desktop/capture_link.py'),doraise=True)
 with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
-    z.write(fw,'shadow_desktop_trace.uf2')
+    z.write(fw,'shadow_desktop_rx_fix.uf2')
     z.write(root/'pico/desktop/capture_link.py','link-trace/capture_link.py')
     z.write(root/'pico/usb_display/viewer/protocol.py','link-trace/protocol.py')
     z.write(root/'pico/desktop/TRACE.md','LINK_TRACE_README.md')
-    for name in ['main.c','sdio_transport.c','trace.h','CMakeLists.txt']:
+    z.write(root/'pico/desktop/RX_FIX.md','RX_FIX_README.md')
+    for name in ['main.c','sdio_transport.c','trace.h','rx_recovery.h',
+                 'test_rx_pio.py','test_rx_recovery.c','CMakeLists.txt']:
         path='pico/desktop/'+name
+        z.write(root/path,'link-trace/source/'+path)
+    # The cycle model reads the prior proven arrays for regression comparison.
+    for path in ['pico/sdio_cmd5/tests/pio_model.py',
+                 'pico/sdio_cmd5/firmware/main.c','pico/sdio_cmd5/firmware/wire_monitor.c',
+                 'pico/sdio_echo/firmware/reply_capture.c']:
         z.write(root/path,'link-trace/source/'+path)
     z.writestr('TRACE_LINK.cmd','@echo off\r\ncd /d "%~dp0"\r\n'
                'py -3.9 link-trace\\capture_link.py --port COM3 '
                '--log pico-link-trace.log %*\r\npause\r\n')
     z.writestr('link-trace/BUILD_INFO.txt',
-               'Stock 125 MHz; PIO programs, clocks, deadline guard unchanged.\n'
+               'RX fix: clock-aligned start search + bounded partial-frame recovery.\n'
+               'Stock 125 MHz; TX, clock source and response guard unchanged.\n'
                'Pico UF2 SHA256: '+hashlib.sha256(fw.read_bytes()).hexdigest()+'\n'
                'Build and capture parser self-test passed. Hardware capture pending.\n')
 with zipfile.ZipFile(out) as z:
@@ -30,5 +38,5 @@ with zipfile.ZipFile(out) as z:
     old=root/'build/shadow-linux-desktop-kit/SHA256SUMS'
     tracked={line.split('  ',1)[1] for line in old.read_text().splitlines()}
     assert not (set(z.namelist())&tracked)
-(out.parent/'shadow_desktop_trace.uf2').write_bytes(fw.read_bytes())
+(out.parent/'shadow_desktop_rx_fix.uf2').write_bytes(fw.read_bytes())
 print('Verified trace archive:',out,out.stat().st_size,'bytes; no existing kit file replaced')

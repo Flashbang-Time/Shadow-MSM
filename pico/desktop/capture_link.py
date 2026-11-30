@@ -15,8 +15,8 @@ for root in list(here.parents)[:3]:
 from protocol import Parser, encode, ACK, PRESENT, RESYNC
 
 TRACE=8
-VERSION=0x10001
-ACTIONS=('IGNORE','BAD','QUEUED','LATE','DONE','ABORT')
+VERSION=0x10002
+ACTIONS=('IGNORE','BAD','QUEUED','LATE','DONE','ABORT','RECOVER')
 
 def describe(payload):
     if len(payload)<4:raise ValueError('short trace packet')
@@ -24,8 +24,8 @@ def describe(payload):
     if kind==1:
         if len(payload)!=76:raise ValueError('bad status length')
         v,rx,bad,tx,done,late,abort,lost,busy,rpc,tpc,ri,ti,pins,rf,tf,ready,queued=struct.unpack_from('<18I',payload,4)
-        if v!=VERSION:raise ValueError('unsupported trace version')
-        return [f'STATUS firmware=LINK_TRACE_V1 rx={rx} bad={bad} tx={tx} done={done} '
+        if v not in (0x10001,VERSION):raise ValueError('unsupported trace version')
+        return [f'STATUS firmware=LINK_TRACE_V1 revision={v&65535} rx={rx} bad={bad} tx={tx} done={done} '
                 f'late={late} abort={abort} lost={lost} busy={busy} '
                 f'rx_pc={rpc} tx_pc={tpc} irq={ri:02x}/{ti:02x} '
                 f'clk={pins&1} cmd={(pins>>1)&1} fifo={rf}/{tf} ready={ready} queued={queued}']
@@ -35,6 +35,7 @@ def describe(payload):
         if action>=len(ACTIONS):raise ValueError('unknown event')
         if action==4:lines.append('TX_DONE CMD released; host acceptance unverified')
         elif action==5:lines.append(f'TX_ABORT tx_pc={first} rx_pc={tail} elapsed_us={body}')
+        elif action==6:lines.append(f'RX_RECOVER relative_pc={first} irq={tail:02x} stalled_us={body}')
         else:
             cmd=(first>>24)&63;arg=((first&0xffffff)<<8)|((tail>>8)&255)
             launch_text='-' if launch==0xffffffff else str(launch)
@@ -52,6 +53,10 @@ def selftest():
         for packet in parser.feed(packets[i:i+7]):decoded.extend(describe(packet.payload))
     assert not parser.errors and len(decoded)==2
     assert 'LINK_TRACE_V1' in decoded[0] and 'CMD52 arg=8002047c QUEUED' in decoded[1]
+    recovery=struct.pack('<10I',2,18,0,5000,0,0,0,0,0,6)
+    assert describe(recovery)==['RX_RECOVER relative_pc=18 irq=00 stalled_us=5000']
+    legacy=bytearray(status);struct.pack_into('<I',legacy,4,0x10001)
+    assert 'revision=1' in describe(legacy)[0]
     bad=bytearray(encode(TRACE,3,event));bad[-1]^=1
     assert not parser.feed(bad) and parser.errors==1
     print('PASS: fragmented trace framing, status/event decoding and CRC rejection; no port opened')
