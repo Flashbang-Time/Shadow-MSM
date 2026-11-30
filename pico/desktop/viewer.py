@@ -140,9 +140,9 @@ class Viewer:
         self.canvas.pack()
         self.photo = ImageTk.PhotoImage(self.state.front)
         self.image_id = self.canvas.create_image(0, 0, anchor="nw", image=self.photo)
-        self.status = tk.StringVar(value="Boot Linux on the modem, then connect the Pico. Preview works offline.")
+        self.status = tk.StringVar(value="Disconnected")
         ttk.Label(root, textvariable=self.status, padding=8).pack(fill="x")
-        self.stats = tk.StringVar(value="960 x 540 | Linux applications | Pico rasterization and input")
+        self.stats = tk.StringVar(value="960 x 540")
         ttk.Label(root, textvariable=self.stats, padding=(8, 0, 8, 8)).pack(fill="x")
         self.canvas.bind("<Motion>", self.motion)
         self.canvas.bind("<ButtonPress>", lambda e: self.button(e, 1))
@@ -277,7 +277,7 @@ class Viewer:
                                    f"{self.state.last_tiles} tiles | {fps:.1f} presented fps | "
                                    f"{self.rate:.1f} KiB/s received")
                     if not self.is_demo:
-                        self.status.set("Linux desktop - click icons, drag windows, press H or P; Space calculates Pi")
+                        self.status.set("Connected")
             elif kind == "fault":
                 self.state.invalidate()
                 self.status.set(value)
