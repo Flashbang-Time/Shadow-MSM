@@ -78,6 +78,37 @@ static int equal(const char *a, const char *b)
 }
 static int fd = -1;
 static uint8_t packet_sequence;
+static long link_error;
+static uint32_t failed_address, failed_completed, observed;
+static const char *link_stage;
+static void hex(uint32_t value)
+{
+    char text[9];
+    static const char digits[] = "0123456789ABCDEF";
+    for (unsigned i = 0; i < 8; i++)
+        text[i] = digits[(value >> (28U - 4U * i)) & 15U];
+    text[8] = 0;
+    say(text);
+}
+static void failure(void)
+{
+    static const char *previous;
+    static long error;
+    static uint32_t address, completed, value;
+    if (previous == link_stage && error == link_error && address == failed_address &&
+        completed == failed_completed && value == observed)
+        return;
+    previous = link_stage;
+    error = link_error;
+    address = failed_address;
+    completed = failed_completed;
+    value = observed;
+    say("Shadow desktop: stage="); say(link_stage);
+    say(" error=0x"); hex((uint32_t)link_error);
+    say(" address=0x"); hex(failed_address);
+    say(" completed=0x"); hex(failed_completed);
+    say(" observed=0x"); hex(observed); say("\n");
+}
 static int transfer(uint32_t address, uint32_t count, uint32_t flags, uint8_t *data)
 {
     struct shadow_reg_xfer x;
@@ -91,8 +122,12 @@ static int transfer(uint32_t address, uint32_t count, uint32_t flags, uint8_t *d
     else
         memset(x.data, 0, count);
     long r = call3(54, fd, SHADOW_LINK_XFER_IOCTL, (long)&x);
-    if (r < 0 || x.completed != count)
+    if (r < 0 || x.completed != count) {
+        link_error = r < 0 ? r : -5;
+        failed_address = address;
+        failed_completed = x.completed;
         return -1;
+    }
     if (!(flags & SHADOW_XFER_WRITE))
         memcpy(data, x.data, count);
     return 0;
@@ -116,14 +151,23 @@ static int send(void *ctx, uint8_t *p, size_t n)
             break;
         nap(5);
     }
-    if (polls == 400)
+    if (polls == 400) {
+        link_error = -110;
+        failed_address = SD_GPU_STATE;
+        observed = state;
         return -1;
+    }
     if (reg_write(SD_GPU_RESET, 0xa5) || transfer(SD_GPU_DATA, (uint32_t)n, SHADOW_XFER_WRITE, p))
         return -1;
     packet_sequence++;
-    if (reg_write(SD_GPU_COMMIT, packet_sequence) || reg_read(SD_GPU_ACK, &ack) ||
-        ack != packet_sequence)
+    if (reg_write(SD_GPU_COMMIT, packet_sequence) || reg_read(SD_GPU_ACK, &ack))
         return -1;
+    if (ack != packet_sequence) {
+        link_error = -71;
+        failed_address = SD_GPU_ACK;
+        observed = ack;
+        return -1;
+    }
     return 0;
 }
 static int self_send(void *ctx, uint8_t *p, size_t n)
@@ -153,14 +197,29 @@ int desktop_main(int argc, char **argv)
     int announced = 0;
     say("Shadow desktop: Linux owns applications; Pico owns rasterization.\n");
     for (;;) {
+        link_error = 0;
+        failed_address = failed_completed = observed = 0;
+        link_stage = "open";
         fd = (int)call3(5, (long)"/dev/shadow-link", 2, 0);
         uint8_t caps = 0, version = 0;
-        if (fd < 0 || call3(54, fd, SHADOW_LINK_RESET_IOCTL, 0) < 0 || reg_read(0xf3, &caps) ||
-            !(caps & SD_CAP_DESKTOP) || reg_read(SD_GPU_INFO, &version) ||
-            version != SD_GPU_VERSION)
+        if (fd < 0) { link_error = fd; goto retry; }
+        link_stage = "initialize";
+        link_error = call3(54, fd, SHADOW_LINK_RESET_IOCTL, 0);
+        if (link_error < 0)
             goto retry;
+        link_stage = "capabilities";
+        if (reg_read(0xf3, &caps)) goto retry;
+        if (!(caps & SD_CAP_DESKTOP)) {
+            link_error = -71; failed_address = 0xf3; observed = caps; goto retry;
+        }
+        link_stage = "desktop version";
+        if (reg_read(SD_GPU_INFO, &version)) goto retry;
+        if (version != SD_GPU_VERSION) {
+            link_error = -71; failed_address = SD_GPU_INFO; observed = version; goto retry;
+        }
         packet_sequence = 0;
         model.drag = -1;
+        link_stage = "publish scene";
         if (sd_desktop_publish(&model, send, 0))
             goto retry;
         if (announced!=1) {
@@ -169,6 +228,7 @@ int desktop_main(int argc, char **argv)
             announced = 1;
         }
         for (;;) {
+            link_stage = "input events";
             uint8_t state = 0, seq = 0, event[12];
             if (reg_read(SD_EVENT_STATE, &state))
                 break;
@@ -186,6 +246,7 @@ int desktop_main(int argc, char **argv)
                 break;
         }
     retry:
+        failure();
         if (fd >= 0) {
             call3(6, fd, 0, 0);
             fd = -1;

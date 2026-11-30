@@ -57,6 +57,14 @@ without touching the Pico. Normal startup prints a connection message into
 its desktop after a link reset. If the Pico USB port disappears, reconnect it
 in the viewer separately. The window/app state is volatile.
 
+If only the dark blue background and cursor appear, inspect `/tmp/desktop.log`
+and `dmesg | tail -20`. The diagnostic update reports the failing stage and
+hexadecimal negative Linux errno in the application log. Kernel `shadow-link:`
+failures include the actual CMD number, argument, latched status and response
+before controller cleanup. Identical failures are suppressed and kernel error
+messages are rate limited. This is diagnostic instrumentation, not a verified
+fix for a physical link failure; the Pico firmware and timing are unchanged.
+
 The desktop image **does not contain the old MMC/SDCC probing driver** or the
 MMC core (`CONFIG_MMC=n`). It uses an exclusive `/dev/shadow-link` command
 transport: no card-rescan spam, guessed divider calculation, voltage probing,

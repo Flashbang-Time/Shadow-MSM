@@ -29,6 +29,26 @@ static void __iomem *base, *clock;
 static DEFINE_MUTEX(link_mutex);
 static bool opened, ready, saved;
 static u32 saved_md, saved_ns, saved_gate;
+/* Preserve the failing transaction before CLEAR/stop_link destroys evidence. */
+static u32 last_op, last_arg, last_status, last_body;
+static const char *last_failure_stage;
+static u32 reported_op, reported_arg, reported_status, reported_body;
+static int reported_error;
+static void report_failure(const char *stage, int error)
+{
+    if (stage == last_failure_stage && error == reported_error &&
+        last_op == reported_op && last_arg == reported_arg &&
+        last_status == reported_status && last_body == reported_body)
+        return;
+    pr_warn_ratelimited("shadow-link: %s failed err=%d CMD%u arg=%08x status=%08x resp=%08x\n",
+            stage, error, last_op, last_arg, last_status, last_body);
+    last_failure_stage = stage;
+    reported_error = error;
+    reported_op = last_op;
+    reported_arg = last_arg;
+    reported_status = last_status;
+    reported_body = last_body;
+}
 static u32 rd(u32 reg) { return readl(base + reg); }
 static void wr(u32 reg, u32 value)
 {
@@ -78,8 +98,12 @@ static int command(u32 op, u32 arg, bool response, bool crc, u32 *body)
         shadow_msm_watchdog_service();
         cpu_relax();
     } while (!time_after(jiffies, end) && ++polls < 1000000U);
+    last_op = op;
+    last_arg = arg;
+    last_status = status;
+    last_body = rd(RESP);
     if (body)
-        *body = rd(RESP);
+        *body = last_body;
     wr(CLEAR, status & 0x7ff);
     wr(CMD, 0);
     if (status & TIMEOUT)
@@ -117,6 +141,7 @@ static int initialize(void)
     int ret;
     unsigned int i;
     u8 value;
+    const char *stage = "clock source readback";
     if (saved)
         stop_link();
     saved_md = readl(clock + 0xf4);
@@ -145,6 +170,7 @@ static int initialize(void)
     wr(POWER, 0);
     wr(CLOCK, 0);
     wr(CLOCK, 0x9113);
+    stage = "initialization";
     wr(POWER, 2);
     msleep(2);
     wr(POWER, 3);
@@ -170,6 +196,7 @@ static int initialize(void)
             goto fail;
         }
     }
+    stage = "identity";
     for (i = 0; i < 3; i++) {
         static const u8 hello[] = {'S', 'M', 1};
         value = 0;
@@ -181,8 +208,13 @@ static int initialize(void)
         }
     }
     ready = true;
+    if (last_failure_stage) {
+        pr_info("shadow-link: recovered; CMD52 identity SM/v1 verified\n");
+        last_failure_stage = NULL;
+    }
     return 0;
 fail:
+    report_failure(stage, ret);
     stop_link();
     return ret;
 }
@@ -231,6 +263,7 @@ static long link_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
             ret = byte_access(x.address + ((x.flags & 2U) ? x.completed : 0), x.flags & 1U,
                               &x.data[x.completed]);
             if (ret) {
+                report_failure("register transfer", ret);
                 ready = false;
                 break;
             }
