@@ -113,6 +113,12 @@ def main():
         'Kernel commit: ' + COMMIT + '\nCI artifact SHA256: ' + ZIP_SHA +
         '\nApplication stage/error and failed SDCC command diagnostics.\n'
         'Pico firmware and transport timing unchanged. Hardware fix unverified.\n')
+    (root / 'BUILD_INFO.txt').write_text(
+        'Shadow-MSM Linux desktop link diagnostic\nKernel commit: ' + COMMIT + '\n'
+        'Source: https://github.com/Flashbang-Time/Shadow-MSM/tree/feature/linux-pico-desktop-v1\n'
+        f'Image runtime end: {RUNTIME_END:08X}\nPico clock: stock 125 MHz\n'
+        'Pico firmware unchanged. No MMC probing or NAND operations.\n'
+        'Integrated desktop communication remains unverified.\n')
     paths = sorted(p for p in root.rglob('*') if p.is_file() and
                    p.name != 'SHA256SUMS' and p.suffix.lower() not in {'.zip', '.log', '.pyc'} and
                    '__pycache__' not in p.parts and 'logs' not in p.relative_to(root).parts)
