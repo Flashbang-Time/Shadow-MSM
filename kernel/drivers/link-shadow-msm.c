@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /* Exclusive command-only Pico transport. No MMC probing, DMA, DAT pins or NAND. */
 #include "shadow_link_uapi.h"
-#include <linux/delay.h>
 #include <linux/bitops.h>
 #include <linux/build_bug.h>
+#include <linux/delay.h>
 #include <linux/fs.h>
 #include <linux/init.h>
 #include <linux/io.h>
@@ -33,6 +33,7 @@ static u32 rd(u32 reg) { return readl(base + reg); }
 static void wr(u32 reg, u32 value)
 {
     writel(value, base + reg);
+    wmb(); /* ARM926 write-buffer drain before the elapsed settling interval. */
     /* Hardware-tested conservative settling, not only an ARM MMIO barrier. */
     udelay(100);
     shadow_msm_watchdog_service();
@@ -41,6 +42,7 @@ static void gate(u32 value)
 {
     u32 g = readl(clock + 4);
     writel((g & ~BIT(8)) | (value & BIT(8)), clock + 4);
+    wmb();
 }
 static void stop_link(void)
 {
@@ -61,7 +63,7 @@ static void stop_link(void)
 static int command(u32 op, u32 arg, bool response, bool crc, u32 *body)
 {
     unsigned long end = jiffies + msecs_to_jiffies(50);
-    u32 status, terminal = response ? BIT(6) : BIT(7), polls=0;
+    u32 status, terminal = response ? BIT(6) : BIT(7), polls = 0;
     wr(CMD, 0);
     wr(0x2c, 0);
     wr(CLEAR, 0x7ff);
@@ -75,7 +77,7 @@ static int command(u32 op, u32 arg, bool response, bool crc, u32 *body)
             break;
         shadow_msm_watchdog_service();
         cpu_relax();
-    } while (!time_after(jiffies, end) && ++polls<1000000U);
+    } while (!time_after(jiffies, end) && ++polls < 1000000U);
     if (body)
         *body = rd(RESP);
     wr(CLEAR, status & 0x7ff);
@@ -129,9 +131,25 @@ static int initialize(void)
     }
     for (i = 0; i < ARRAY_SIZE(offs); i++)
         writel((readl(clock + offs[i]) & ~masks[i]) | vals[i], clock + offs[i]);
-    /* Keep interface gate 7 enabled; gate only source 8 during MD/NS update.
-     * Values and bit-8 sequence recovered from AMSS, verified in native test. */
-    writel(readl(clock + 4) & ~BIT(7), clock + 4);
+    /* Follow the successful native probe's complete initial power sequence,
+     * including its original source, before applying the recovered slow entry. */
+    writel(0x0002fff0, clock + 0xf4);
+    writel(0xfff20114, clock + 0xf8);
+    writel(readl(clock + 4) & ~(BIT(7) | BIT(8)), clock + 4);
+    wmb();
+    wr(CMD, 0);
+    wr(0x2c, 0);
+    wr(CLEAR, 0x7ff);
+    wr(0x3c, 0);
+    wr(0x40, 0);
+    wr(POWER, 0);
+    wr(CLOCK, 0);
+    wr(CLOCK, 0x9113);
+    wr(POWER, 2);
+    msleep(2);
+    wr(POWER, 3);
+    msleep(2);
+    /* Gate source 8 only; preserve interface gate 7 and unrelated clock bits. */
     wr(CLOCK, 0);
     gate(BIT(8));
     udelay(125);
@@ -143,17 +161,7 @@ static int initialize(void)
         ret = -EIO;
         goto fail;
     }
-    wr(CMD, 0);
-    wr(0x2c, 0);
-    wr(0x3c, 0);
-    wr(0x40, 0);
-    wr(CLEAR, 0x7ff);
-    wr(POWER, 0);
     wr(CLOCK, 0x9113);
-    wr(POWER, 2);
-    msleep(2);
-    wr(POWER, 3);
-    msleep(2);
     for (i = 0; i < ARRAY_SIZE(ops); i++) {
         ret = command(ops[i], args[i], i != 0, i >= 3, &body);
         if (ret || (i && body != expected[i])) {
