@@ -6,6 +6,9 @@
 #include "tusb.h"
 #include "trace.h"
 #include "adc_probe.h"
+#ifdef SHADOW_PICO_BOOT
+#include "boot_io.h"
+#endif
 #include <string.h>
 void desktop_sdio_start(void);
 void desktop_sdio_poll(void);
@@ -164,12 +167,18 @@ static void prepare(void)
 int main(void)
 {
     desktop_io_init();
+#ifdef SHADOW_PICO_BOOT
+    boot_io_init();
+#endif
     sd_scene_init(&desired);
     memset(pending, 1, sizeof(pending));
     multicore_launch_core1(sdio_core);
     tusb_init();
     for (;;) {
         tud_task();
+#ifdef SHADOW_PICO_BOOT
+        boot_io_poll();
+#endif
         struct sd_queued q;
         for (unsigned i = 0; i < 4 && desktop_io_next(&q); i++) {
             if (sd_scene_apply(&desired, q.data, q.size, pending)) {

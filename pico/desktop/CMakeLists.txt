@@ -11,6 +11,7 @@ project(shadow_desktop C CXX ASM)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 pico_sdk_init()
+option(SHADOW_PICO_BOOT "Add read-only SPI microSD boot service" OFF)
 add_executable(shadow_desktop main.c sdio_transport.c adc_probe.c adc_probe_stats.c
     ../../desktop/desktop_protocol.c ../../desktop/desktop_scene.c ../../desktop/desktop_io.c
     ../sdio_echo/common/card.c ../sdio_cmd5/common/probe.c ../../protocol/shadow_link.c
@@ -22,6 +23,12 @@ target_compile_definitions(shadow_desktop PRIVATE SHADOW_ECHO_CARD=1 SHADOW_DESK
     "SMD_USB_PRODUCT=\"Shadow-MSM Linux Desktop\"")
 target_compile_options(shadow_desktop PRIVATE -Wall -Wextra -Werror -fstack-usage)
 target_link_libraries(shadow_desktop pico_stdlib pico_unique_id pico_multicore tinyusb_device hardware_pio hardware_irq hardware_adc hardware_dma hardware_clocks)
+if(SHADOW_PICO_BOOT)
+    target_sources(shadow_desktop PRIVATE boot_io.c sd_spi.c)
+    target_include_directories(shadow_desktop PRIVATE .)
+    target_compile_definitions(shadow_desktop PRIVATE SHADOW_PICO_BOOT=1)
+    target_link_libraries(shadow_desktop hardware_spi)
+endif()
 pico_set_binary_type(shadow_desktop copy_to_ram)
 pico_enable_stdio_usb(shadow_desktop 0)
 pico_enable_stdio_uart(shadow_desktop 0)

@@ -3,6 +3,10 @@
 #ifdef SHADOW_DESKTOP
 #include "desktop_io.h"
 #endif
+#ifdef SHADOW_PICO_BOOT
+#include "boot_io.h"
+#include "boot_storage.h"
+#endif
 static void response(uint8_t command, uint32_t body, uint32_t wire[2])
 {
     wire[0] = ((uint32_t)command << 24) | (body >> 8);
@@ -58,9 +62,19 @@ bool echo_card_command(struct echo_card *c, struct probe_frame f, uint32_t wire[
 #ifdef SHADOW_DESKTOP
             uint32_t address=(f.arg>>9)&0x1ffffU;
             if(address>=SD_GPU_INFO) {
+#ifdef SHADOW_PICO_BOOT
+                if (address >= SB_BASE) {
+                    flags=boot_io_access(address,(uint8_t)(f.arg>>31),&value);
+                    if (!flags && (f.arg & UINT32_C(0x88000000)) == UINT32_C(0x88000000))
+                        flags=boot_io_access(address,0,&value);
+                } else {
+#endif
                 flags=desktop_io_access(address,(uint8_t)(f.arg>>31),&value);
                 if(!flags && (f.arg&UINT32_C(0x80000000)) && (f.arg&UINT32_C(0x08000000)))
                     flags=desktop_io_access(address,0,&value);
+#ifdef SHADOW_PICO_BOOT
+                }
+#endif
             } else {
 #endif
             flags = shadow_link_access(&c->link, (f.arg >> 9) & 0x1ffffU, (uint8_t)(f.arg >> 31),
