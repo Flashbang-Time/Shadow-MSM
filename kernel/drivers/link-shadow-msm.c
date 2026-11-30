@@ -25,6 +25,11 @@
 #define CLEAR 0x38
 #define TIMEOUT BIT(2)
 #define CRCFAIL BIT(0)
+/* Exact AMSS table entry 0 at file 0x00d9e4d8, rate label 144. Same
+ * selector 0 as entry 1 (label 400). Wire rate still needs measurement.
+ * SHA256 a57b673025a47c0f7181ce4b20db251849f3774e328d35e061b5a4d927fa33d2. */
+#define IDENT_MD 0x0001ff7aU
+#define IDENT_NS 0xff7b0100U
 static void __iomem *base, *clock;
 static DEFINE_MUTEX(link_mutex);
 static bool opened, ready, saved;
@@ -179,11 +184,11 @@ static int initialize(void)
     wr(CLOCK, 0);
     gate(BIT(8));
     udelay(125);
-    writel(0x0001ffcf, clock + 0xf4);
-    writel(0xffd00100, clock + 0xf8);
+    writel(IDENT_MD, clock + 0xf4);
+    writel(IDENT_NS, clock + 0xf8);
     gate(0);
     udelay(125);
-    if (readl(clock + 0xf4) != 0x0001ffcf || readl(clock + 0xf8) != 0xffd00100) {
+    if (readl(clock + 0xf4) != IDENT_MD || readl(clock + 0xf8) != IDENT_NS) {
         ret = -EIO;
         goto fail;
     }
@@ -293,7 +298,7 @@ static int __init shadow_link_init(void)
     }
     ret = misc_register(&link_device);
     if (!ret) {
-        pr_info("shadow-link: exclusive CMD52 transport at /dev/shadow-link\n");
+        pr_info("shadow-link: exclusive CMD52 transport at /dev/shadow-link; OEM144 source (wire rate unmeasured)\n");
         return 0;
     }
 fail:
