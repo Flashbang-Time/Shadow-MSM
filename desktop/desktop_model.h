@@ -11,6 +11,7 @@ struct sd_desktop {
     struct sd_window windows[2];
     int8_t selected, focus, drag;
     int16_t drag_x, drag_y;
+    uint8_t menu;
     uint32_t calculations;
     char pi[24];
 };

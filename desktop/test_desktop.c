@@ -141,6 +141,20 @@ int main(int argc,char **argv)
     event(&m,1,1,'P',0,0);event(&m,3,1,1,340,190);event(&m,2,0,0,390,230);event(&m,3,0,1,390,230);
     assert(m.windows[0].x==170 && m.windows[0].y==100 && m.windows[1].x==370 && m.windows[1].y==220);
     if(record){frame(record,2);fclose(record);snprintf(name,sizeof(name),"%s/desktop.rgb565",argv[1]);FILE *raw=fopen(name,"wb");assert(raw);raw_image(raw);fclose(raw);}
+    /* Taskbar actions must change app state, not just decorate the scene. */
+    event(&m,3,1,1,190,522); assert(m.windows[0].open && m.focus==0);
+    event(&m,3,1,1,190,522); assert(!m.windows[0].open && !scene.groups[1].visible);
+    event(&m,3,1,1,190,522); assert(m.windows[0].open && scene.groups[1].visible);
+    assert(scene.objects[2].color==0x1b18);
+    event(&m,3,1,1,30,522); assert(m.menu && scene.groups[3].visible);
+    event(&m,3,1,1,40,470); assert(!m.menu && m.windows[1].open && m.focus==1);
+    assert(!scene.groups[3].visible && scene.objects[3].color==0x1b18);
+    event(&m,3,1,1,30,522); event(&m,1,1,27,0,0);
+    assert(!m.menu && m.windows[1].open);
+    event(&m,1,1,27,0,0); assert(!m.windows[1].open && m.focus==0);
+    event(&m,3,1,1,m.windows[0].x+10,m.windows[0].y+10);
+    event(&m,2,0,0,20,12); event(&m,3,0,1,20,12);
+    assert(m.windows[0].y==2); /* No obsolete banner exclusion zone. */
     uint8_t guarded[SMD_MAX_PAYLOAD+32];memset(guarded,0xa5,sizeof(guarded));
     assert(sd_scene_tile(&scene,SMD_TILES-1,guarded+16)==776);
     for(unsigned i=0;i<16;i++)assert(guarded[i]==0xa5 && guarded[SMD_MAX_PAYLOAD+16+i]==0xa5);

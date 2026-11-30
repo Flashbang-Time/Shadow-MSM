@@ -63,12 +63,42 @@ void sd_desktop_init(struct sd_desktop *m)
     m->drag = -1;
     memcpy(m->pi, "Press Calculate", 16);
 }
+static int menu(struct sd_desktop *m, sd_send_fn send, void *ctx)
+{
+    uint8_t p[SD_PACKET_MAX] = {SD_GROUP, 3, m->menu, 3};
+    sd_put16(p + 4, 8); sd_put16(p + 6, 404);
+    sd_put16(p + 8, 200); sd_put16(p + 10, 96);
+    return send_packet(send, ctx, p, 12);
+}
+static int taskbar(struct sd_desktop *m, sd_send_fn send, void *ctx)
+{
+    for (unsigned id = 0; id < 2; id++) {
+        unsigned color = !m->windows[id].open ? 0x2104 :
+                         m->focus == (int)id ? BLUE : 0x39e7;
+        TRY(rect(send, ctx, 2 + id, 0, id ? 360 : 170, 510,
+                 id ? 210 : 180, 26, color, 1));
+    }
+    return 0;
+}
+static int windows_changed(struct sd_desktop *m, sd_send_fn send, void *ctx)
+{
+    TRY(group(m, 0, send, ctx));
+    TRY(group(m, 1, send, ctx));
+    return taskbar(m, send, ctx);
+}
 static int focus(struct sd_desktop *m, unsigned id, sd_send_fn send, void *ctx)
 {
     m->focus = (int8_t)id;
     m->windows[id].open = 1;
-    TRY(group(m, 1 - id, send, ctx));
-    return group(m, id, send, ctx);
+    if (m->menu) { m->menu = 0; TRY(menu(m, send, ctx)); }
+    return windows_changed(m, send, ctx);
+}
+static int minimize(struct sd_desktop *m, unsigned id, sd_send_fn send, void *ctx)
+{
+    m->windows[id].open = 0;
+    m->drag = -1;
+    if (m->focus == (int)id) m->focus = (int8_t)(1U - id);
+    return windows_changed(m, send, ctx);
 }
 static int selection(struct sd_desktop *m, sd_send_fn send, void *ctx)
 {
@@ -78,13 +108,12 @@ static int selection(struct sd_desktop *m, sd_send_fn send, void *ctx)
 int sd_desktop_publish(struct sd_desktop *m, sd_send_fn send, void *ctx)
 {
     uint8_t p[SD_PACKET_MAX] = {SD_CLEAR};
-    sd_put16(p + 1, 0x0847);
+    sd_put16(p + 1, 0x1290);
     TRY(send_packet(send, ctx, p, 3));
     /* Group zero remains hidden until its full initial object set is defined. */
     TRY(selection(m, send, ctx));
     TRY(rect(send, ctx, 1, 0, 0, 506, 960, 34, 0x18c6, 1));
-    TRY(text(send, ctx, 2, 0, 24, 20, WHITE, 3, "SHADOW DESKTOP"));
-    TRY(text(send, ctx, 3, 0, 26, 54, 0x7dff, 1, "ARM926 + RP2040 / NATIVE CMD52"));
+    TRY(taskbar(m, send, ctx));
     TRY(rect(send, ctx, 4, 0, 42, 110, 64, 56, 0xffff, 1));
     TRY(rect(send, ctx, 5, 0, 47, 115, 54, 46, BLUE, 1));
     TRY(text(send, ctx, 6, 0, 55, 126, WHITE, 3, "HI"));
@@ -92,8 +121,7 @@ int sd_desktop_publish(struct sd_desktop *m, sd_send_fn send, void *ctx)
     TRY(rect(send, ctx, 8, 0, 42, 228, 64, 56, GOLD, 1));
     TRY(text(send, ctx, 9, 0, 54, 244, INK, 3, "PI"));
     TRY(text(send, ctx, 10, 0, 33, 296, WHITE, 1, "PI CALCULATOR"));
-    TRY(text(send, ctx, 11, 0, 24, 476, 0x7dff, 1,
-             "CLICK ICONS / DRAG WINDOWS / H OR P / ESC CLOSES"));
+    TRY(rect(send, ctx, 11, 0, 0, 506, 960, 2, 0x7bef, 1));
     TRY(rect(send, ctx, 12, 1, 0, 0, 420, 210, 0x8c71, 1));
     TRY(rect(send, ctx, 13, 1, 2, 2, 416, 206, 0xef7d, 1));
     TRY(rect(send, ctx, 14, 1, 3, 3, 414, 28, BLUE, 1));
@@ -101,24 +129,30 @@ int sd_desktop_publish(struct sd_desktop *m, sd_send_fn send, void *ctx)
     TRY(rect(send, ctx, 16, 1, 390, 7, 22, 20, 0xce59, 1));
     TRY(text(send, ctx, 17, 1, 396, 10, INK, 2, "X"));
     TRY(text(send, ctx, 18, 1, 24, 62, INK, 3, "Hello world!"));
-    TRY(text(send, ctx, 19, 1, 24, 118, BLUE, 1, "RUNNING ON MSM6290 LINUX"));
-    TRY(text(send, ctx, 20, 1, 24, 143, INK, 1, "PIXELS RENDERED BY THE PICO"));
+    TRY(text(send, ctx, 19, 1, 24, 118, BLUE, 1, "WELCOME TO YOUR DESKTOP"));
+    TRY(text(send, ctx, 20, 1, 24, 143, INK, 1, "HELLO FROM THE MODEM."));
     TRY(rect(send, ctx, 21, 2, 0, 0, 520, 260, 0x8c71, 1));
     TRY(rect(send, ctx, 22, 2, 2, 2, 516, 256, 0xef7d, 1));
     TRY(rect(send, ctx, 23, 2, 3, 3, 514, 28, BLUE, 1));
     TRY(text(send, ctx, 24, 2, 12, 10, WHITE, 2, "PI CALCULATOR"));
     TRY(rect(send, ctx, 25, 2, 490, 7, 22, 20, 0xce59, 1));
     TRY(text(send, ctx, 26, 2, 496, 10, INK, 2, "X"));
-    TRY(text(send, ctx, 27, 2, 24, 57, BLUE, 1, "INTEGER MACHIN FORMULA / 12 DECIMAL PLACES"));
+    TRY(text(send, ctx, 27, 2, 24, 57, BLUE, 1, "PI TO 12 DECIMAL PLACES"));
     TRY(text(send, ctx, 28, 2, 24, 88, INK, 3, m->pi));
     TRY(rect(send, ctx, 29, 2, 24, 138, 192, 36, GOLD, 1));
     TRY(text(send, ctx, 30, 2, 44, 149, INK, 2, "CALCULATE"));
     TRY(text(send, ctx, 31, 2, 24, 198, INK, 1, "16 ATAN(1/5) - 4 ATAN(1/239)"));
-    TRY(text(send, ctx, 32, 2, 24, 224, BLUE, 1, "COMPUTED ON THE MODEM / NO FLOATING POINT"));
-    TRY(text(send, ctx, 33, 0, 16, 518, WHITE, 2, "SHADOW"));
-    TRY(text(send, ctx, 34, 0, 180, 518, WHITE, 2, "HELLO WORLD"));
-    TRY(text(send, ctx, 35, 0, 370, 518, GOLD, 2, "PI CALCULATOR"));
-    TRY(text(send, ctx, 36, 0, 720, 518, 0x7dff, 1, "MSM6290 / LINUX"));
+    TRY(text(send, ctx, 32, 2, 24, 224, BLUE, 1, "READY"));
+    TRY(text(send, ctx, 33, 0, 16, 518, WHITE, 2, "APPS"));
+    TRY(text(send, ctx, 34, 0, 180, 518, WHITE, 1, "HELLO WORLD"));
+    TRY(text(send, ctx, 35, 0, 370, 518, WHITE, 1, "PI CALCULATOR"));
+    TRY(text(send, ctx, 36, 0, 884, 518, 0x7dff, 1, "LINUX"));
+    TRY(rect(send, ctx, 37, 3, 0, 0, 200, 96, 0x18c6, 1));
+    TRY(rect(send, ctx, 38, 3, 4, 4, 192, 42, 0x39e7, 1));
+    TRY(text(send, ctx, 39, 3, 16, 20, WHITE, 1, "HELLO WORLD"));
+    TRY(rect(send, ctx, 40, 3, 4, 50, 192, 42, 0x39e7, 1));
+    TRY(text(send, ctx, 41, 3, 16, 66, WHITE, 1, "PI CALCULATOR"));
+    TRY(menu(m, send, ctx));
     TRY(group(m, 0, send, ctx));
     TRY(group(m, 1, send, ctx));
     memset(p, 0, sizeof(p));
@@ -175,9 +209,8 @@ int sd_desktop_input(struct sd_desktop *m, const uint8_t e[12], sd_send_fn send,
         if (key == 32 && m->windows[1].open && m->focus == 1)
             return calculate(m, send, ctx);
         if (key == 27) {
-            m->drag = -1;
-            m->windows[(unsigned)m->focus].open = 0;
-            return group(m, (unsigned)m->focus, send, ctx);
+            if (m->menu) { m->menu = 0; return menu(m, send, ctx); }
+            return minimize(m, (unsigned)m->focus, send, ctx);
         }
         return 0;
     }
@@ -186,8 +219,8 @@ int sd_desktop_input(struct sd_desktop *m, const uint8_t e[12], sd_send_fn send,
         int nx = x - m->drag_x, ny = y - m->drag_y, w = id ? 520 : 420, h = id ? 260 : 210;
         if (nx < 0)
             nx = 0;
-        if (ny < 80)
-            ny = 80;
+        if (ny < 0)
+            ny = 0;
         if (nx > 960 - w)
             nx = 960 - w;
         if (ny > 500 - h)
@@ -205,10 +238,21 @@ int sd_desktop_input(struct sd_desktop *m, const uint8_t e[12], sd_send_fn send,
         return 0;
     }
     if (y >= 506) {
-        if (x >= 170 && x < 350)
-            return focus(m, 0, send, ctx);
-        if (x >= 360 && x < 570)
-            return focus(m, 1, send, ctx);
+        if (x < 100) { m->menu ^= 1U; return menu(m, send, ctx); }
+        for (unsigned id = 0; id < 2; id++) {
+            if (hit(x, y, id ? 360 : 170, 510, id ? 210 : 180, 26)) {
+                if (m->menu) { m->menu = 0; TRY(menu(m, send, ctx)); }
+                return m->windows[id].open && m->focus == (int)id ?
+                       minimize(m, id, send, ctx) : focus(m, id, send, ctx);
+            }
+        }
+        return 0;
+    }
+    if (m->menu) {
+        m->menu = 0;
+        TRY(menu(m, send, ctx));
+        if (hit(x, y, 12, 408, 192, 42)) return focus(m, 0, send, ctx);
+        if (hit(x, y, 12, 454, 192, 42)) return focus(m, 1, send, ctx);
         return 0;
     }
     for (unsigned pass = 0; pass < 2; pass++) {
@@ -220,9 +264,7 @@ int sd_desktop_input(struct sd_desktop *m, const uint8_t e[12], sd_send_fn send,
         TRY(focus(m, id, send, ctx));
         int lx = x - w->x, ly = y - w->y;
         if (hit(lx, ly, ww - 30, 7, 22, 20)) {
-            w->open = 0;
-            m->drag = -1;
-            return group(m, id, send, ctx);
+            return minimize(m, id, send, ctx);
         }
         if (ly < 31) {
             m->drag = (int8_t)id;
