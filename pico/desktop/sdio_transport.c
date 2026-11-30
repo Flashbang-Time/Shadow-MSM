@@ -8,11 +8,9 @@
 #ifdef SHADOW_ECHO_CARD
 #include "card.h"
 
-#define RESPONSE_LIMIT 256U
 static struct echo_card endpoint;
 
 #else
-#define RESPONSE_LIMIT PROBE_RESPONSE_LIMIT
 #endif
 
 #define CLK 2U

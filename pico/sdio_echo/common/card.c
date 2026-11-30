@@ -57,9 +57,11 @@ bool echo_card_command(struct echo_card *c, struct probe_frame f, uint32_t wire[
         else {
 #ifdef SHADOW_DESKTOP
             uint32_t address=(f.arg>>9)&0x1ffffU;
-            if(address>=SD_GPU_INFO)
+            if(address>=SD_GPU_INFO) {
                 flags=desktop_io_access(address,(uint8_t)(f.arg>>31),&value);
-            else {
+                if(!flags && (f.arg&UINT32_C(0x80000000)) && (f.arg&UINT32_C(0x08000000)))
+                    flags=desktop_io_access(address,0,&value);
+            } else {
 #endif
             flags = shadow_link_access(&c->link, (f.arg >> 9) & 0x1ffffU, (uint8_t)(f.arg >> 31),
                                        (uint8_t)((f.arg >> 27) & 1U), &value);

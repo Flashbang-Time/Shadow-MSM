@@ -141,6 +141,15 @@ int main(void)
             }
         }
         if (!tud_cdc_connected()) {
+            if(connected && buttons) {
+                uint8_t release[12]={3,0};
+                smd_put16(release+4,(uint16_t)desired.mouse_x);
+                smd_put16(release+6,(uint16_t)desired.mouse_y);
+                for(unsigned b=0;b<3;b++)if(buttons&(1U<<b)) {
+                    smd_put16(release+2,(uint16_t)(b+1));desktop_io_event(release);
+                }
+            }
+            buttons=0;
             connected = false;
             tx_size = tx_at = 0;
             parser.used = 0;

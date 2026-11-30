@@ -78,6 +78,13 @@ int main(int argc,char **argv)
 {
     uint16_t crc=0xffff;const char *vector="123456789";for(unsigned i=0;i<9;i++)crc=sd_crc16(crc,(uint8_t)vector[i]);assert(crc==0x29b1);
     setup();char pi[24];sd_calculate_pi(pi);assert(!strcmp(pi,"3.141592653589"));
+    /* The streaming extension retains standard CMD52 read-after-write. */
+    uint32_t raw_wire[2];
+    struct probe_frame raw_frame={.cmd=52,.valid=true,
+        .arg=UINT32_C(0x88000000)|(SD_GPU_DATA<<9)|SD_FENCE};
+    assert(echo_card_command(&endpoint,raw_frame,raw_wire));
+    assert((((raw_wire[0]<<8)|(raw_wire[1]>>8))&0xffffU)==0x1001U);
+    write_reg(SD_GPU_RESET,0xa5);
     uint8_t p[SD_PACKET_MAX]={SD_FENCE};size_t n=sd_packet_finish(p,1);assert(sd_packet_valid(p,n));
     p[1]^=1;assert(!sd_packet_valid(p,n));p[1]^=1;
     for(unsigned i=0;i<8;i++){stage(p,n);write_reg(SD_GPU_COMMIT,(uint8_t)(100+i));}

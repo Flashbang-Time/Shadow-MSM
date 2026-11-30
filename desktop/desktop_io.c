@@ -114,9 +114,13 @@ uint8_t desktop_io_access(uint32_t a, uint8_t write, uint8_t *v)
     case SD_GPU_INFO:
         *v = SD_GPU_VERSION;
         return 0;
+    case SD_GPU_RESET:
+        *v=error;
+        return 0;
     case SD_GPU_DATA:
         *v = used;
         return 0;
+    case SD_GPU_COMMIT:
     case SD_GPU_ACK:
         *v = valid ? last_sequence : 0;
         return 0;
@@ -137,6 +141,7 @@ uint8_t desktop_io_access(uint32_t a, uint8_t write, uint8_t *v)
         *v = (h != t ? 1U : 0U) | (atomic_load(&losses) ? 0x80U : 0);
         return 0;
     case SD_EVENT_SEQ:
+    case SD_EVENT_POP:
         *v = (uint8_t)t;
         return 0;
     default:

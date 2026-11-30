@@ -1,5 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-only
 cmake_minimum_required(VERSION 3.13)
+if(NOT PICO_SDK_PATH AND DEFINED ENV{PICO_SDK_PATH})
+    set(PICO_SDK_PATH "$ENV{PICO_SDK_PATH}")
+endif()
+if(NOT PICO_SDK_PATH)
+    message(FATAL_ERROR "Set PICO_SDK_PATH to the pinned Pico SDK 1.5.1 checkout")
+endif()
 include("${PICO_SDK_PATH}/external/pico_sdk_import.cmake")
 project(shadow_desktop C CXX ASM)
 set(CMAKE_C_STANDARD 11)
@@ -12,6 +18,7 @@ add_executable(shadow_desktop main.c sdio_transport.c
 target_include_directories(shadow_desktop PRIVATE ../../desktop ../../protocol ../sdio_echo/common
     ../sdio_cmd5/common ../sdio_cmd5/firmware ../usb_display/common ../usb_display/firmware)
 target_compile_definitions(shadow_desktop PRIVATE SHADOW_ECHO_CARD=1 SHADOW_DESKTOP=1
+    PICO_STACK_SIZE=8192 PICO_CORE1_STACK_SIZE=4096
     "SMD_USB_PRODUCT=\"Shadow-MSM Linux Desktop\"")
 target_compile_options(shadow_desktop PRIVATE -Wall -Wextra -Werror -fstack-usage)
 target_link_libraries(shadow_desktop pico_stdlib pico_unique_id pico_multicore tinyusb_device hardware_pio hardware_irq)
