@@ -5,6 +5,7 @@
 #include "pico/stdlib.h"
 #include "tusb.h"
 #include "trace.h"
+#include "adc_probe.h"
 #include <string.h>
 void desktop_sdio_start(void);
 void desktop_sdio_poll(void);
@@ -34,6 +35,7 @@ static void receive(void *ctx, uint8_t type, uint32_t seq, const uint8_t *p, uin
     (void)seq;
     if(type==DESKTOP_TRACE_TYPE && n==10 && !memcmp(p,"LINKTRACE1",10)) {
         trace_mode=true;trace_status_at=now_ms()-1000U;
+        adc_probe_request();
     }
     else if (type == SMD_ACK && n == 4)
         ack = smd_get32(p);
@@ -65,6 +67,13 @@ static void packet(uint8_t type, size_t n)
 }
 static bool prepare_trace(void)
 {
+    uint32_t analog[ADC_PROBE_WORDS];
+    if(adc_probe_result(analog)) {
+        smd_put32(payload,3);
+        for(unsigned i=0;i<ADC_PROBE_WORDS;i++)smd_put32(payload+4+4*i,analog[i]);
+        packet(DESKTOP_TRACE_TYPE,4+4*ADC_PROBE_WORDS);
+        return true;
+    }
     uint32_t words[DESKTOP_TRACE_STATUS_WORDS];
     if((uint32_t)(now_ms()-trace_status_at)>=1000U) {
         trace_status_at=now_ms();desktop_sdio_status(words);

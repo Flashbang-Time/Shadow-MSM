@@ -7,6 +7,7 @@
 #include "probe.h"
 #include "trace.h"
 #include "rx_recovery.h"
+#include "adc_probe.h"
 #include <stdatomic.h>
 #ifdef SHADOW_ECHO_CARD
 #include "card.h"
@@ -143,6 +144,7 @@ static void rx_irq(void)
         }
     }
     if (flags & 2U) {
+        adc_probe_trigger(flags);
         prefix_seen_us = entered;
         prefix_seen = true;
         pio_interrupt_clear(pio0, 1);
@@ -364,7 +366,7 @@ static void stop(void)
  * This core owns SDIO IRQs; core 0 owns USB and rasterization. */
 void desktop_sdio_start(void)
 {
-    init_pio(); stop(); card=(struct probe_state){0}; echo_card_reset(&endpoint);
+    adc_probe_init();init_pio(); stop(); card=(struct probe_state){0}; echo_card_reset(&endpoint);
     active=true; receiver_arm();
 }
 void desktop_sdio_poll(void)
@@ -384,6 +386,7 @@ void desktop_sdio_poll(void)
         receiver_arm();
     }
     restore_interrupts(saved);
+    adc_probe_poll();
     /* Publish approximate counters outside the interrupt-masked section. */
     static uint32_t last_status;
     if((uint32_t)(time_us_32()-last_status)>=10000U) {

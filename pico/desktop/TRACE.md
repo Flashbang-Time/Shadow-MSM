@@ -10,7 +10,8 @@ is still unresolved.
 This firmware retains the current desktop and incremental CRC implementation,
 and includes opt-in framed USB diagnostics. RX fixes are described in
 RX_FIX_README.md. Revision 4 adds digital TX pad readback (PAD_READBACK_README.md)
-without changing clock, voltage or response deadline. Core 1 publishes approximate status snapshots and writes
+and revision 5 adds passive GP26 ADC capture (ADC_CAPTURE_README.md), without
+changing clock, voltage or response deadline. Core 1 publishes approximate status snapshots and writes
 events to a bounded 64-entry single-producer/single-consumer ring. Core 0 reads
 the ring using C11 acquire/release ordering and formats USB packets. No USB
 formatting occurs in a PIO interrupt handler. Lost events are counted.
@@ -26,7 +27,7 @@ compare results cautiously. Disconnecting exits trace mode.
 ## Run
 
 1. Close the viewer and any older Pico capture process.
-2. Flash `shadow_desktop_padcheck.uf2` to the Pico.
+2. Flash `shadow_desktop_adc.uf2` to the Pico (GP26 connects to CMD for ADC capture).
 3. In the existing desktop kit folder, extract the trace update ZIP. Run
    `TRACE_LINK.cmd` (defaults to COM3), or run:
 

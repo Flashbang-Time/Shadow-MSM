@@ -15,7 +15,7 @@ for root in list(here.parents)[:3]:
 from protocol import Parser, encode, ACK, PRESENT, RESYNC
 
 TRACE=8
-VERSION=0x10004
+VERSION=0x10005
 ACTIONS=('IGNORE','BAD','QUEUED','LATE','DONE','ABORT','RECOVER','PAD')
 
 def describe(payload):
@@ -24,11 +24,24 @@ def describe(payload):
     if kind==1:
         if len(payload)!=76:raise ValueError('bad status length')
         v,rx,bad,tx,done,late,abort,lost,busy,rpc,tpc,ri,ti,pins,rf,tf,ready,queued=struct.unpack_from('<18I',payload,4)
-        if v not in (0x10001,0x10002,0x10003,VERSION):raise ValueError('unsupported trace version')
+        if not 0x10001<=v<=VERSION:raise ValueError('unsupported trace version')
         return [f'STATUS firmware=LINK_TRACE_V1 revision={v&65535} rx={rx} bad={bad} tx={tx} done={done} '
                 f'late={late} abort={abort} lost={lost} busy={busy} '
                 f'rx_pc={rpc} tx_pc={tpc} irq={ri:02x}/{ti:02x} '
                 f'clk={pins&1} cmd={(pins>>1)&1} fifo={rf}/{tf} ready={ready} queued={queued}']
+    if kind==3:
+        if len(payload)!=84:raise ValueError('bad ADC capture length')
+        seq,status,count,low,high,total,errors,fcs,hz,elapsed,started,flags,*hist=struct.unpack_from('<20I',payload,4)
+        if count>2048 or low>4095 or high>4095 or errors>count or sum(hist)!=count-errors:
+            raise ValueError('invalid ADC capture statistics')
+        mean=total/(count-errors) if count>errors else 0
+        return [f'ADC_CAPTURE seq={seq} status={status} input=GP26/ADC0 samples={count} '
+                f'min_raw={low} max_raw={high} mean_raw={mean:.1f} errors={errors} '
+                f'fifo_flags={fcs:08x} adc_hz={hz} elapsed_us={elapsed} trigger_us={started} '
+                f'prefix_irq={flags:02x}',
+                f'ADC_ESTIMATE assumed_vref=3.300V min={low*3.3/4096:.3f}V '
+                f'max={high*3.3/4096:.3f}V mean={mean*3.3/4096:.3f}V '
+                f'histogram_raw_bins_512={hist}; not a calibrated voltage or overvoltage detector']
     if kind!=2 or (len(payload)-4)%36:raise ValueError('bad event packet')
     lines=[]
     for first,tail,body,irq,gap,work,launch,fast,action in struct.iter_unpack('<9I',payload[4:]):
@@ -65,6 +78,10 @@ def selftest():
     assert 'bit_errors=0' in describe(pad)[0]
     pad=struct.pack('<10I',2,0,0,0x3f103000,0xff,0,400,0,0,7)
     assert 'bit_errors=0 ' not in describe(pad)[0]
+    analog=struct.pack('<21I',3,1,0,4,0,4095,7167,0,0,48000000,8,123,2,
+                       1,0,1,0,1,0,0,1)
+    described=describe(analog)
+    assert 'max_raw=4095' in described[0] and '3.299V' in described[1]
     legacy=bytearray(status);struct.pack_into('<I',legacy,4,0x10001)
     assert 'revision=1' in describe(legacy)[0]
     bad=bytearray(encode(TRACE,3,event));bad[-1]^=1

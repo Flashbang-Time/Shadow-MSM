@@ -11,7 +11,7 @@ project(shadow_desktop C CXX ASM)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 pico_sdk_init()
-add_executable(shadow_desktop main.c sdio_transport.c
+add_executable(shadow_desktop main.c sdio_transport.c adc_probe.c adc_probe_stats.c
     ../../desktop/desktop_protocol.c ../../desktop/desktop_scene.c ../../desktop/desktop_io.c
     ../sdio_echo/common/card.c ../sdio_cmd5/common/probe.c ../../protocol/shadow_link.c
     ../usb_display/common/protocol.c ../usb_display/common/scene.c ../usb_display/firmware/usb_descriptors.c)
@@ -21,7 +21,7 @@ target_compile_definitions(shadow_desktop PRIVATE SHADOW_ECHO_CARD=1 SHADOW_DESK
     PICO_STACK_SIZE=8192 PICO_CORE1_STACK_SIZE=4096
     "SMD_USB_PRODUCT=\"Shadow-MSM Linux Desktop\"")
 target_compile_options(shadow_desktop PRIVATE -Wall -Wextra -Werror -fstack-usage)
-target_link_libraries(shadow_desktop pico_stdlib pico_unique_id pico_multicore tinyusb_device hardware_pio hardware_irq)
+target_link_libraries(shadow_desktop pico_stdlib pico_unique_id pico_multicore tinyusb_device hardware_pio hardware_irq hardware_adc hardware_dma hardware_clocks)
 pico_set_binary_type(shadow_desktop copy_to_ram)
 pico_enable_stdio_usb(shadow_desktop 0)
 pico_enable_stdio_uart(shadow_desktop 0)
