@@ -29,7 +29,11 @@ compare results cautiously. Disconnecting exits trace mode.
 3. In the existing desktop kit folder, extract the trace update ZIP. Run
    `TRACE_LINK.cmd` (defaults to COM3), or run:
 
-   `py -3.9 link-trace/capture_link.py --port COM3 --seconds 180 --log pico-link-trace.log`
+   `py -3.9 link-trace/capture_link.py --port COM3 --log pico-link-trace.log`
+
+   Capture waits indefinitely until Ctrl+C by default and appends to an existing
+   log. An explicit `--seconds` limit is optional; boot preparation does not
+   consume an automatic capture deadline.
 
 4. After STATUS shows `firmware=LINK_TRACE_V1`, power-cycle ONLY the modem and
    boot the unchanged diagnostic Linux image with `BOOT_DESKTOP.cmd`.

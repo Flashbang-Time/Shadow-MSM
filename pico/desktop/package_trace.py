@@ -6,7 +6,7 @@ import py_compile
 import zipfile
 
 root=Path(__file__).resolve().parents[2]
-out=root.parents[1]/'outputs/shadow-desktop-link-trace.zip'
+out=root.parents[1]/'outputs/shadow-desktop-link-trace-v2.zip'
 fw=root/'build/desktop-pico/shadow_desktop.uf2'
 py_compile.compile(str(root/'pico/desktop/capture_link.py'),doraise=True)
 with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
@@ -18,7 +18,7 @@ with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
         path='pico/desktop/'+name
         z.write(root/path,'link-trace/source/'+path)
     z.writestr('TRACE_LINK.cmd','@echo off\r\ncd /d "%~dp0"\r\n'
-               'py -3.9 link-trace\\capture_link.py --port COM3 --seconds 180 '
+               'py -3.9 link-trace\\capture_link.py --port COM3 '
                '--log pico-link-trace.log %*\r\npause\r\n')
     z.writestr('link-trace/BUILD_INFO.txt',
                'Stock 125 MHz; PIO programs, clocks, deadline guard unchanged.\n'

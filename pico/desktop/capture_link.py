@@ -59,25 +59,26 @@ def selftest():
 def main():
     p=argparse.ArgumentParser(__doc__)
     p.add_argument('--port',help='Pico port, previously COM3; never the modem port')
-    p.add_argument('--seconds',type=float,default=90)
+    p.add_argument('--seconds',type=float,default=0,
+                   help='optional time limit; 0 (default) captures until Ctrl+C')
     p.add_argument('--log',type=Path,default=Path('pico-link-trace.log'))
     p.add_argument('--selftest',action='store_true')
     args=p.parse_args()
     if args.selftest:selftest();return
     if not args.port:p.error('--port is required')
-    if not 1<=args.seconds<=300:p.error('--seconds must be between 1 and 300')
+    if not 0<=args.seconds<=86400:p.error('--seconds must be between 0 and 86400; 0 means unlimited')
     import serial
-    with args.log.open('w',encoding='utf8') as log:
+    with args.log.open('a',encoding='utf8') as log:
         with serial.Serial(args.port,115200,timeout=0.1,write_timeout=2,
                            xonxoff=False,rtscts=False,dsrdtr=False) as port:
             port.dtr=True;port.reset_input_buffer()
             request=encode(TRACE,0,b'LINKTRACE1')
             if port.write(request)!=len(request):raise RuntimeError('short trace request')
-            parser=Parser();start=time.monotonic();seen=False
-            print('Capture active. Now power-cycle ONLY the modem and run BOOT_DESKTOP.cmd.',flush=True)
-            log.write('Pico desktop LINK_TRACE_V1 '+datetime.now().isoformat()+'\n')
+            parser=Parser();start=time.monotonic();seen=False;warned=False
+            print('Capture active until Ctrl+C (unless --seconds was specified). Existing log is preserved.',flush=True)
+            log.write('\nPico desktop LINK_TRACE_V1 '+datetime.now().isoformat()+'\n');log.flush()
             try:
-                while time.monotonic()-start<args.seconds:
+                while not args.seconds or time.monotonic()-start<args.seconds:
                     data=port.read(min(8192,max(1,port.in_waiting)))
                     for packet in parser.feed(data):
                         if packet.kind==PRESENT:
@@ -88,8 +89,9 @@ def main():
                             seen=True;text=f'{time.monotonic()-start:8.3f} {line}'
                             print(text,flush=True);log.write(text+'\n')
                         log.flush()
-                    if not seen and time.monotonic()-start>5:
-                        raise RuntimeError('No LINK_TRACE_V1 status. Check trace UF2 and selected Pico port.')
+                    if not seen and not warned and time.monotonic()-start>5:
+                        print('Waiting for LINK_TRACE_V1 status; check trace UF2 and selected Pico port. Capture stays open.',flush=True)
+                        warned=True
             except KeyboardInterrupt:pass
             finally:
                 log.write(f'USB parser CRC/header errors: {parser.errors}\n')
