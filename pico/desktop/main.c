@@ -4,6 +4,7 @@
 #include "pico/multicore.h"
 #include "pico/stdlib.h"
 #include "tusb.h"
+#include "trace.h"
 #include <string.h>
 void desktop_sdio_start(void);
 void desktop_sdio_poll(void);
@@ -16,6 +17,8 @@ static uint32_t last_motion;
 static uint8_t desired_fence, front_fence, buttons;
 static unsigned phase, next_tile;
 static bool waiting, resync, connected;
+static bool trace_mode, trace_was_last;
+static uint32_t trace_status_at;
 static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 static void sdio_core(void)
 {
@@ -29,7 +32,10 @@ static void receive(void *ctx, uint8_t type, uint32_t seq, const uint8_t *p, uin
 {
     (void)ctx;
     (void)seq;
-    if (type == SMD_ACK && n == 4)
+    if(type==DESKTOP_TRACE_TYPE && n==10 && !memcmp(p,"LINKTRACE1",10)) {
+        trace_mode=true;trace_status_at=now_ms()-1000U;
+    }
+    else if (type == SMD_ACK && n == 4)
         ack = smd_get32(p);
     else if (type == SMD_RESYNC && !n)
         resync = true;
@@ -56,6 +62,28 @@ static void packet(uint8_t type, size_t n)
 {
     tx_size = smd_packet(tx, sizeof(tx), type, ++sequence, payload, (uint32_t)n);
     tx_at = 0;
+}
+static bool prepare_trace(void)
+{
+    uint32_t words[DESKTOP_TRACE_STATUS_WORDS];
+    if((uint32_t)(now_ms()-trace_status_at)>=1000U) {
+        trace_status_at=now_ms();desktop_sdio_status(words);
+        smd_put32(payload,1);
+        for(unsigned i=0;i<DESKTOP_TRACE_STATUS_WORDS;i++)smd_put32(payload+4+4*i,words[i]);
+        packet(DESKTOP_TRACE_TYPE,4+4*DESKTOP_TRACE_STATUS_WORDS);
+        return true;
+    }
+    unsigned count=0;
+    while(count<16 && desktop_sdio_event(words)) {
+        for(unsigned i=0;i<DESKTOP_TRACE_EVENT_WORDS;i++)
+            smd_put32(payload+4+count*4*DESKTOP_TRACE_EVENT_WORDS+4*i,words[i]);
+        count++;
+    }
+    if(count) {
+        smd_put32(payload,2);packet(DESKTOP_TRACE_TYPE,4+count*4*DESKTOP_TRACE_EVENT_WORDS);
+        return true;
+    }
+    return false;
 }
 static void new_frame(void)
 {
@@ -140,6 +168,10 @@ int main(void)
                 desktop_io_applied(&q);
             }
         }
+        if(!trace_mode) {
+            uint32_t discarded[DESKTOP_TRACE_EVENT_WORDS];
+            for(unsigned i=0;i<64 && desktop_sdio_event(discarded);i++){}
+        }
         if (!tud_cdc_connected()) {
             if(connected && buttons) {
                 uint8_t release[12]={3,0};
@@ -151,6 +183,8 @@ int main(void)
             }
             buttons=0;
             connected = false;
+            trace_mode=false;
+            trace_was_last=false;
             tx_size = tx_at = 0;
             parser.used = 0;
             continue;
@@ -167,8 +201,11 @@ int main(void)
             if (smd_feed(&parser, b, receive, NULL) < 0)
                 resync = true;
         }
-        if (tx_at == tx_size)
-            prepare();
+        if (tx_at == tx_size) {
+            bool traced=trace_mode && !trace_was_last && prepare_trace();
+            if(!traced)prepare();
+            trace_was_last=traced;
+        }
         if (tx_at < tx_size) {
             size_t n = tx_size - tx_at;
             uint32_t space = tud_cdc_write_available();

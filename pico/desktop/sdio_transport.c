@@ -5,6 +5,8 @@
 #include "hardware/sync.h"
 #include "pico/stdlib.h"
 #include "probe.h"
+#include "trace.h"
+#include <stdatomic.h>
 #ifdef SHADOW_ECHO_CARD
 #include "card.h"
 
@@ -18,7 +20,6 @@ static struct echo_card endpoint;
 #define RX_SM 0U
 #define GUARD_SM 1U
 #define TX_SM 0U
-#define SESSION_MS 60000U
 #define TX_TIMEOUT_US 5000U
 #define QUEUE_SIZE 64U
 static unsigned rx_offset, guard_offset, tx_offset;
@@ -35,7 +36,8 @@ struct event {
     uint8_t action;
 };
 static struct event events[QUEUE_SIZE];
-static volatile uint32_t event_head, event_tail;
+static _Atomic uint32_t event_head, event_tail;
+static _Atomic uint32_t trace_status[DESKTOP_TRACE_STATUS_WORDS];
 
 enum { IGNORE, BAD, QUEUED, LATE, DONE, ABORT };
 static uint32_t prefix_seen_us, final_enter_us, final_flags, tail_gap_us;
@@ -45,8 +47,8 @@ static bool query_launched;
 
 static void record(uint32_t first, uint32_t tail, uint32_t ocr, uint8_t action)
 {
-    uint32_t head = event_head;
-    if (head - event_tail == QUEUE_SIZE) {
+    uint32_t head = atomic_load_explicit(&event_head,memory_order_relaxed);
+    if (head - atomic_load_explicit(&event_tail,memory_order_acquire) == QUEUE_SIZE) {
         dropped++;
         return;
     }
@@ -55,8 +57,7 @@ static void record(uint32_t first, uint32_t tail, uint32_t ocr, uint8_t action)
         .irq_flags = final_flags, .tail_gap_us = tail_gap_us,
         .work_us = time_us_32() - final_enter_us, .launch_us = launch_delay_us,
         .fast_query = query_launched, .action = action};
-    __dmb();
-    event_head = head + 1U;
+    atomic_store_explicit(&event_head,head+1U,memory_order_release);
 }
 static void release_cmd(void)
 {
@@ -337,8 +338,39 @@ void desktop_sdio_poll(void)
 {
     uint32_t saved=save_and_disable_interrupts();
     if(tx_busy && (uint32_t)(time_us_32()-tx_started)>=TX_TIMEOUT_US) {
+        uint32_t elapsed=time_us_32()-tx_started;
+        record(pio_sm_get_pc(pio1,TX_SM),pio_sm_get_pc(pio0,RX_SM),elapsed,ABORT);
         release_cmd();pio_interrupt_clear(pio1,0);aborted++;receiver_arm();
     }
-    event_tail=event_head;
     restore_interrupts(saved);
+    /* Publish approximate counters outside the interrupt-masked section. */
+    static uint32_t last_status;
+    if((uint32_t)(time_us_32()-last_status)>=10000U) {
+        last_status=time_us_32();
+        uint32_t values[DESKTOP_TRACE_STATUS_WORDS]={
+            DESKTOP_TRACE_VERSION,received,invalid,sent,completed,late,aborted,dropped,
+            tx_busy,pio_sm_get_pc(pio0,RX_SM),pio_sm_get_pc(pio1,TX_SM),pio0->irq,pio1->irq,
+            (gpio_get(CLK)?1U:0U)|(gpio_get(CMD)?2U:0U),
+            pio_sm_get_rx_fifo_level(pio0,RX_SM),pio_sm_get_tx_fifo_level(pio1,TX_SM),
+            endpoint.ready,atomic_load_explicit(&event_head,memory_order_relaxed)-
+                           atomic_load_explicit(&event_tail,memory_order_acquire)};
+        for(unsigned i=0;i<DESKTOP_TRACE_STATUS_WORDS;i++)
+            atomic_store_explicit(&trace_status[i],values[i],memory_order_relaxed);
+    }
+}
+void desktop_sdio_status(uint32_t out[DESKTOP_TRACE_STATUS_WORDS])
+{
+    for(unsigned i=0;i<DESKTOP_TRACE_STATUS_WORDS;i++)
+        out[i]=atomic_load_explicit(&trace_status[i],memory_order_relaxed);
+}
+int desktop_sdio_event(uint32_t out[DESKTOP_TRACE_EVENT_WORDS])
+{
+    uint32_t tail=atomic_load_explicit(&event_tail,memory_order_relaxed);
+    if(tail==atomic_load_explicit(&event_head,memory_order_acquire))return 0;
+    struct event e=events[tail%QUEUE_SIZE];
+    out[0]=e.first;out[1]=e.tail;out[2]=e.ocr;out[3]=e.irq_flags;
+    out[4]=e.tail_gap_us;out[5]=e.work_us;out[6]=e.launch_us;
+    out[7]=e.fast_query;out[8]=e.action;
+    atomic_store_explicit(&event_tail,tail+1U,memory_order_release);
+    return 1;
 }
