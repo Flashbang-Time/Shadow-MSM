@@ -23,6 +23,9 @@ PINS = {
 }
 MONITOR_SHA = '588e897f46a3d7dfe4f5f989bcc85ab3b4604b4f7ccacd5d802b53be226f4f52'
 RUNTIME_END = 0x00752020
+ARCHIVE_NAME = 'desktop-link-diagnostic-ci.zip'
+DOWNLOAD_URL_NAME = 'diagnostic-download-url.txt'
+BUILD_LABEL = 'Shadow-MSM Linux desktop link diagnostic'
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -70,18 +73,18 @@ def main():
         raise RuntimeError('Extract this update into the existing Linux desktop kit folder')
     if digest((root / 'armprg_stage0_monitor.bin').read_bytes()) != MONITOR_SHA:
         raise RuntimeError('Existing resident monitor does not match the known kit')
-    archive = args.archive or root / 'desktop-link-diagnostic-ci.zip'
+    archive = args.archive or root / ARCHIVE_NAME
     if not archive.is_file():
-        url_file = root / 'diagnostic-download-url.txt'
+        url_file = root / DOWNLOAD_URL_NAME
         if not url_file.is_file():
-            raise RuntimeError('Put desktop-link-diagnostic-ci.zip in the kit folder first')
+            raise RuntimeError('Put '+ARCHIVE_NAME+' in the kit folder first')
         print('Downloading the diagnostic CI archive; no modem access...')
         try:
             with urllib.request.urlopen(url_file.read_text().strip(), timeout=60) as response:
                 data = response.read(20 * 1024 * 1024 + 1)
         except Exception:
-            raise RuntimeError('Download unavailable. Save desktop-link-diagnostic-ci.zip '
-                               'beside this script, then retry.') from None
+            raise RuntimeError('Download unavailable. Save '+ARCHIVE_NAME+
+                               ' beside this script, then retry.') from None
         if digest(data) != ZIP_SHA:
             raise RuntimeError('Downloaded archive SHA-256 mismatch; kit unchanged')
         archive.write_bytes(data)
@@ -114,7 +117,7 @@ def main():
         '\nApplication stage/error and failed SDCC command diagnostics.\n'
         'Pico firmware and transport timing unchanged. Hardware fix unverified.\n')
     (root / 'BUILD_INFO.txt').write_text(
-        'Shadow-MSM Linux desktop link diagnostic\nKernel commit: ' + COMMIT + '\n'
+        BUILD_LABEL+'\nKernel commit: ' + COMMIT + '\n'
         'Source: https://github.com/Flashbang-Time/Shadow-MSM/tree/feature/linux-pico-desktop-v1\n'
         f'Image runtime end: {RUNTIME_END:08X}\nPico clock: stock 125 MHz\n'
         'Pico firmware unchanged. No MMC probing or NAND operations.\n'

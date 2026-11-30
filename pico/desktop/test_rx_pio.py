@@ -17,6 +17,27 @@ def capture(code,frame,idle_cmd=1,idle_clk=0,period=312):
     return sm
 
 class Recovery(unittest.TestCase):
+    def test_all_r5_output_bytes(self):
+        # Independent bitwise CRC and wire-level output model, including 0x7c.
+        for value in range(256):
+            data=bytes((0x34,0,0,0x10,value))
+            crc=0
+            for byte in data:
+                for bit in range(7,-1,-1):
+                    feedback=((crc>>6)^(byte>>bit))&1
+                    crc=((crc<<1)&127)^(9 if feedback else 0)
+            frame=data+bytes(((crc<<1)|1,))
+            wire=int.from_bytes(frame,'big')
+            tx=m.SM(m.program('tx',source))
+            tx.tx=[(~(wire>>16))&0xffffffff,((~wire)&65535)<<16]
+            observed=[]
+            for _ in range(56):
+                for cycle in range(312):
+                    tx.tick(int(cycle>=156),1)
+                    if cycle==156:observed.append(1-tx.direction)
+            self.assertEqual(observed[4:52],m.bits(frame),hex(value))
+            self.assertEqual(tx.direction,0)
+
     def test_original_wait_loses_first_cmd0_after_low_idle(self):
         frame='400000000095'
         old=capture(m.program('rx'),frame,idle_cmd=0)
