@@ -40,7 +40,14 @@ It did not establish operation under Linux, simultaneous USB graphics, or bulk S
 
 ## Remaining hardware validation
 
-The combined desktop has not been tested physically. First check Linux boot
+The first integrated hardware attempt booted Linux, registered `/dev/shadow-link`
+and started the desktop process. The viewer showed the Pico's default dark blue
+background and local cursor; the process reported waiting for the link. This
+does not establish successful Linux-to-Pico communication. A diagnostic update
+adds application stage/errno logging and preserves failing controller command,
+status and response before cleanup. It changes no transport timing or Pico code.
+
+Successful integrated desktop operation remains unverified. First check Linux boot
 and /tmp/desktop.log, then both icons, Calculate, dragging, close, keyboard,
 USB reconnect/full refresh and repeated use. Record failures and timestamps
 before changing clocks or timing. No throughput, frame-rate, DMA, interrupt,
